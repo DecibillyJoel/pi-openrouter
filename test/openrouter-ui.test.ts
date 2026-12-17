@@ -376,3 +376,24 @@ test("editLocalPresets rejects a duplicate preset name", async () => {
 	assert.deepEqual(result, { fast: { model: "vendor/model" } });
 	assert.deepEqual(notifications, [["Preset fast already exists.", "warning"]]);
 });
+
+test("editRouting preserves a null max_price override when Back closes the sub-menu", async () => {
+	const ctx = makeUiCtx(["max_price: (removed)", "Back", "Back"], []);
+	const result = await editRouting(ctx as any, "Routing", { max_price: null }, true);
+	assert.deepEqual(result, { max_price: null });
+});
+
+test("editRouting preserves a null list override when Back closes the sub-menu", async () => {
+	const ctx = makeUiCtx(["only: (removed)", "Back", "Back"], []);
+	const result = await editRouting(ctx as any, "Routing", { only: null }, true);
+	assert.deepEqual(result, { only: null });
+});
+
+test("editRouting keeps a single limit value when Back closes the Percentiles sub-menu", async () => {
+	const ctx = makeUiCtx(
+		["preferred_min_throughput: 50", "Percentiles", "Back", "Back"],
+		[],
+	);
+	const result = await editRouting(ctx as any, "Routing", { preferred_min_throughput: 50 }, false);
+	assert.deepEqual(result, { preferred_min_throughput: 50 });
+});

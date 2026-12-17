@@ -374,7 +374,8 @@ async function editNumberMapField(
 	initial: Record<string, number> | undefined,
 	allowNull: boolean,
 ): Promise<FieldEditResult> {
-	const draft: Record<string, number> = { ...(initial ?? {}) };
+	const initialValues = initial ?? {};
+	const draft: Record<string, number> = { ...initialValues };
 	while (true) {
 		const rows: ListRow[] = keys.map((key) => ({
 			value: key,
@@ -386,7 +387,13 @@ async function editNumberMapField(
 		const choice = await searchableList(ctx, field, rows);
 		if (choice === undefined) return { action: "cancel" };
 		if (choice === "__map_back__") {
-			return Object.keys(draft).length > 0
+			const draftKeys = Object.keys(draft);
+			const initialKeys = Object.keys(initialValues);
+			const unchanged =
+				draftKeys.length === initialKeys.length &&
+				draftKeys.every((key) => draft[key] === initialValues[key]);
+			if (unchanged) return { action: "cancel" };
+			return draftKeys.length > 0
 				? { action: "set", value: draft as unknown as RoutingValue }
 				: { action: "delete" };
 		}
@@ -406,7 +413,8 @@ async function editListField(
 	current: string[] | undefined,
 	allowNull: boolean,
 ): Promise<FieldEditResult> {
-	const draft = [...(current ?? [])];
+	const initial = current ?? [];
+	const draft = [...initial];
 	while (true) {
 		const rows: ListRow[] = draft.map((item, index) => ({ value: `item:${index}`, label: item }));
 		rows.push({ value: "__list_add__", label: "Add…" });
@@ -417,6 +425,8 @@ async function editListField(
 		const choice = await searchableList(ctx, field, rows);
 		if (choice === undefined) return { action: "cancel" };
 		if (choice === "__list_back__") {
+			const unchanged = draft.length === initial.length && draft.every((item, index) => item === initial[index]);
+			if (unchanged) return { action: "cancel" };
 			return draft.length > 0
 				? { action: "set", value: [...draft] }
 				: { action: "delete" };
