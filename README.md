@@ -15,6 +15,7 @@ With this package you can:
 - Set an OpenRouter routing suffix or a service tier per model.
 - Set OpenRouter provider routing fields, globally or for one model.
 - Use a local preset to save a model slug with its own suffix, service tier and routing fields.
+- Turn strict tool schemas off, globally, for one model or for one local preset.
 - Use the OpenRouter presets on your account as models.
 - Call any OpenRouter REST route from a tool.
 
@@ -30,7 +31,7 @@ pi loads the entry point declared under the `pi` key in `package.json`: `extensi
 
 The extension adds one command and one tool:
 
-- `/openrouter` opens the menu to configure OpenRouter suffixes, service tiers, provider routing, and local presets.
+- `/openrouter` opens the menu to configure OpenRouter suffixes, service tiers, provider routing, strict tools, and local presets.
 - `openrouter_request` calls any route under `https://openrouter.ai/api/v1`.
 
 ## Configuration
@@ -47,9 +48,13 @@ The default block:
   "modelServiceTiers": {},
   "routing": {},
   "modelRouting": {},
+  "strictTools": false,
+  "modelStrictTools": {},
   "localPresets": {}
 }
 ```
+
+The `strictTools` key is absent by default. The block above shows it set to `false`.
 
 ## OpenRouter routing
 
@@ -63,6 +68,8 @@ The extension wraps the built-in `openrouter` provider. It applies the `openrout
 | `modelServiceTiers` | Service tier for one model. |
 | `routing` | Provider routing fields for every OpenRouter model. Default `{}`. |
 | `modelRouting` | Provider routing fields for one model. A model field replaces the global field. A `null` value removes the global field. |
+| `strictTools` | Strict tool schemas for every OpenRouter request. `false` turns them off, `true` turns them on. Absent keeps the catalog value. |
+| `modelStrictTools` | Strict tool schemas for one model. The value replaces the global value in both directions. |
 
 | Suffix | Meaning |
 | --- | --- |
@@ -88,6 +95,8 @@ Per-model keys accept the full model id, the id without a suffix and the `openro
 
 The extension sets `compat.openRouterRouting` to the merged routing object. It removes the field when the merged object is empty. All `@preset/<slug>` models receive the routing from settings.
 
+The extension sets `compat.supportsStrictMode` from `strictTools` and `modelStrictTools`. A model value wins over the global value in both directions. When no level sets a value, the extension keeps the catalog value. All `@preset/<slug>` models receive the value from settings.
+
 A tier other than `auto` sets `samplingParams.service_tier`. The `auto` tier removes the field.
 
 `/openrouter` opens a menu with these rows:
@@ -98,6 +107,8 @@ A tier other than `auto` sets `samplingParams.service_tier`. The `auto` tier rem
 - `Per-model routing (<n>)`
 - `Per-model suffixes (<n>)`
 - `Per-model service tiers (<n>)`
+- `Strict tools: <default|on|off>`
+- `Per-model strict tools (<n>)`
 - `Local presets (<count>)`
 - `Refresh models`
 - `Done`
@@ -116,6 +127,7 @@ A local preset is an alias for one model slug. The model list shows it as `@pi-p
 | `suffix` | Optional suffix for the preset. Default: `defaultSuffix`. |
 | `serviceTier` | Optional service tier for the preset. Default: `serviceTier`. |
 | `routing` | Optional routing fields for the preset. A `null` value removes a global field. |
+| `strictTools` | Optional strict tool value for the preset. Default: `strictTools`. |
 
 Example preset:
 
@@ -126,7 +138,8 @@ Example preset:
       "model": "vendor/model",
       "suffix": ":nitro",
       "serviceTier": "priority",
-      "routing": { "sort": "throughput" }
+      "routing": { "sort": "throughput" },
+      "strictTools": false
     }
   }
 }
@@ -137,6 +150,22 @@ A preset name is non-empty and contains no whitespace and no `/`. The target pic
 The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. A broad glob stays unchanged.
 
 The extension sends the target slug with the resolved suffix in the request. The model list and the session records keep the `@pi-preset/<name>` id.
+
+## Strict tools
+
+Some OpenRouter endpoints accept the `strict` field in a tool definition. An endpoint that does not accept it leaves the routing pool when the request contains a strict tool.
+
+pi marks the `bash`, `read`, `edit` and `write` tools as strict. The OpenRouter catalog sets `compat.supportsStrictMode: true`, so pi sends strict schemas by default. A `strictTools: false` value removes the `strict` field and sends the plain schema.
+
+| Level | Key | Meaning |
+| --- | --- | --- |
+| Global | `strictTools` | Value for every OpenRouter model. Absent keeps the catalog value. |
+| Model | `modelStrictTools` | Value for one model. It replaces the global value in both directions. |
+| Preset | `localPresets.<name>.strictTools` | Value for one local preset. It replaces the global value and ignores `modelStrictTools`. |
+
+The resolution order is the preset value, then the model value, then the global value. When no level sets a value, the extension keeps the catalog value.
+
+The `Strict tools` menu row sets the global value. The `Per-model strict tools` row sets one model value. The `Strict tools` row of a local preset editor sets the preset value.
 
 ## OpenRouter catalog
 
