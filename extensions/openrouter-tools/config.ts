@@ -571,6 +571,25 @@ export function parsePresetDetail(raw: unknown): PresetInfo | undefined {
 	return modelId ? { ...summary, modelId } : summary;
 }
 
+interface AliasModel {
+	id: string;
+	name: string;
+	requestModelId?: string;
+	compat?: { openRouterRouting?: unknown; [key: string]: unknown };
+	samplingParams?: { service_tier?: string; [key: string]: unknown };
+}
+
+function clearAliasOverrides(base: AliasModel): void {
+	if (base.compat) {
+		delete base.compat.openRouterRouting;
+		if (Object.keys(base.compat).length === 0) delete base.compat;
+	}
+	if (base.samplingParams) {
+		delete base.samplingParams.service_tier;
+		if (Object.keys(base.samplingParams).length === 0) delete base.samplingParams;
+	}
+}
+
 function presetModel<T extends ProviderModelConfig>(preset: PresetInfo, source: T | undefined): T {
 	if (!source) {
 		const fallback = {
@@ -584,27 +603,64 @@ function presetModel<T extends ProviderModelConfig>(preset: PresetInfo, source: 
 		} as unknown as T;
 		return fallback;
 	}
-	const clone = { ...source } as { id: string; name: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } };
+	const clone = { ...source } as unknown as AliasModel;
 	clone.id = `@preset/${preset.slug}`;
 	if (preset.name) clone.name = preset.name;
-	if (clone.compat) {
-		const compat = { ...clone.compat };
-		delete compat.openRouterRouting;
-		if (Object.keys(compat).length) clone.compat = compat;
-		else delete clone.compat;
+	if (clone.compat) clone.compat = { ...clone.compat };
+	if (clone.samplingParams) clone.samplingParams = { ...clone.samplingParams };
+	clearAliasOverrides(clone);
+	return clone as unknown as T;
+}
+
+function sourceFor(
+	sourceById: Map<string, ProviderModelConfig>,
+	modelId: string,
+): ProviderModelConfig | undefined {
+	const exact = sourceById.get(modelId);
+	if (exact) return exact;
+	const stripped = stripRoutingSuffixes(modelId);
+	const direct = sourceById.get(stripped);
+	if (direct) return direct;
+	for (const model of sourceById.values()) {
+		if (stripRoutingSuffixes(model.id) === stripped) return model;
 	}
-	if (clone.samplingParams) {
-		const params = { ...clone.samplingParams };
-		delete params.service_tier;
-		if (Object.keys(params).length) clone.samplingParams = params;
-		else delete clone.samplingParams;
-	}
-	return clone as T;
+	return undefined;
+}
+
+function localPresetModel(
+	name: string,
+	preset: LocalPreset,
+	source: ProviderModelConfig | undefined,
+	config: OpenRouterConfig,
+	catalogIds: ReadonlySet<string>,
+): ProviderModelConfig {
+	const id = `${LOCAL_PRESET_PREFIX}${name}`;
+	const base = (
+		source
+			? { ...source, id, name: id }
+			: {
+					id,
+					name: id,
+					reasoning: false,
+					input: ["text"],
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: 128000,
+					maxTokens: 8192,
+				}
+	) as unknown as AliasModel;
+	base.requestModelId = localPresetRequestModel(config, preset, catalogIds);
+	clearAliasOverrides(base);
+	const routing = localPresetRouting(config, preset);
+	if (Object.keys(routing).length > 0) base.compat = { ...(base.compat ?? {}), openRouterRouting: routing };
+	const tier = localPresetTier(config, preset);
+	if (tier !== "auto") base.samplingParams = { ...(base.samplingParams ?? {}), service_tier: tier };
+	return base as unknown as ProviderModelConfig;
 }
 
 /** Apply routing settings to catalog models and append preset models. */
 export function synthesizeModels(catalog: readonly ProviderModelConfig[], presets: readonly PresetInfo[], config: OpenRouterConfig): ProviderModelConfig[] {
 	const catalogIds = new Set(catalog.map((model) => model.id));
+	for (const id of [...catalogIds]) catalogIds.add(stripRoutingSuffixes(id));
 	const sourceById = new Map<string, ProviderModelConfig>();
 	for (const model of catalog) {
 		if (!sourceById.has(model.id)) sourceById.set(model.id, model);
@@ -626,6 +682,13 @@ export function synthesizeModels(catalog: readonly ProviderModelConfig[], preset
 		models.push(applyModelSettings(presetModel(preset, exact ?? stripped), config, catalogIds, { keepId: true }));
 		seen.add(id);
 	}
+	for (const [name, preset] of Object.entries(config.localPresets)) {
+		const id = `${LOCAL_PRESET_PREFIX}${name}`;
+		if (seen.has(id)) continue;
+		const source = sourceFor(sourceById, preset.model);
+		models.push(localPresetModel(name, preset, source, config, catalogIds));
+		seen.add(id);
+	}
 	return models;
 }
 
@@ -634,7 +697,7 @@ export function mergeStoredChatModels(catalog: readonly ProviderModelConfig[], s
 	const known = new Set(catalog.map((model) => model.id));
 	const merged = [...catalog];
 	for (const model of stored) {
-		if (model.id.startsWith("@preset/")) continue;
+		if (model.id.startsWith("@preset/") || model.id.startsWith(LOCAL_PRESET_PREFIX)) continue;
 		const type = (model as { type?: string }).type;
 		if (type && type !== "chat") continue;
 		if (known.has(model.id)) continue;
@@ -650,6 +713,7 @@ export function reapplyStoredModels(models: readonly ProviderModelConfig[], conf
 	return models.map((model) => {
 		const type = (model as { type?: string }).type;
 		if (type && type !== "chat") return model;
+		if (model.id.startsWith(LOCAL_PRESET_PREFIX)) return model;
 		if (model.id.startsWith("@preset/")) return applyModelSettings(model, config, catalogIds, { keepId: true });
 		return applyModelSettings(model, config, catalogIds);
 	});
@@ -660,6 +724,7 @@ export function offlineModels(stored: readonly ProviderModelConfig[], presets: r
 	const presetModels = stored.filter((model) => model.id.startsWith("@preset/"));
 	const storedChat = stored.filter((model) => {
 		if (model.id.startsWith("@preset/")) return false;
+		if (model.id.startsWith(LOCAL_PRESET_PREFIX)) return false;
 		const type = (model as { type?: string }).type;
 		return !type || type === "chat";
 	});
@@ -712,7 +777,7 @@ export function anchorEnabledModels(patterns: unknown, _config: OpenRouterConfig
 		if (typeof pattern !== "string") return pattern;
 		if (!pattern.startsWith("openrouter/")) return pattern;
 		const rest = pattern.slice("openrouter/".length);
-		if (rest.startsWith("@preset/")) return pattern;
+		if (rest.startsWith("@preset/") || rest.startsWith(LOCAL_PRESET_PREFIX)) return pattern;
 		if (rest.includes("{")) return pattern;
 		const anchored = `openrouter/${stripRoutingSuffixes(rest)}{,:*}`;
 		if (anchored !== pattern) changed++;

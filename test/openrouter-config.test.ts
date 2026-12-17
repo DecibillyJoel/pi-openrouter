@@ -9,6 +9,7 @@ import {
 	localPresetRequestModel,
 	localPresetRouting,
 	localPresetTier,
+	mergeStoredChatModels,
 	normalizeConfig,
 	normalizeLocalPresets,
 	normalizeModelRouting,
@@ -385,4 +386,100 @@ test("local resolution ignores target per-model overrides", () => {
 	assert.deepEqual(localPresetRouting(config, plain), { sort: "price", zdr: true });
 	assert.equal(localPresetRequestModel(config, free), "vendor/model");
 	assert.equal(localPresetRequestModel(config, free, new Set(["vendor/model:free"])), "vendor/model:free");
+});
+
+test("synthesizeModels appends local presets with request ids", () => {
+	const catalog = [
+		{
+			id: "vendor/model",
+			name: "Vendor Model",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1000,
+			maxTokens: 100,
+			compat: { thinkingFormat: "openrouter", openRouterRouting: { order: ["old"] } },
+			samplingParams: { service_tier: "flex", top_p: 0.9 },
+		},
+	];
+	const config = normalizeConfig({
+		routing: { sort: "price", zdr: true },
+		modelSuffixes: { "vendor/model": ":floor" },
+		localPresets: {
+			fast: {
+				model: "vendor/model",
+				suffix: ":nitro",
+				serviceTier: "priority",
+				routing: { sort: "throughput", zdr: null },
+			},
+			plain: { model: "vendor/model" },
+			missing: { model: "vendor/absent" },
+		},
+	});
+	const models = synthesizeModels(
+		catalog as never,
+		[{ slug: "remote", name: "Remote", modelId: "vendor/model" }],
+		config,
+	);
+	const ids = models.map((model) => model.id);
+	assert.ok(ids.indexOf("@pi-preset/fast") > ids.indexOf("@preset/remote"));
+	const fast = models.find((model) => model.id === "@pi-preset/fast") as Record<string, any>;
+	assert.equal(fast.name, "@pi-preset/fast");
+	assert.equal(fast.requestModelId, "vendor/model:nitro");
+	assert.equal(fast.contextWindow, 1000);
+	assert.deepEqual(fast.compat.openRouterRouting, { sort: "throughput" });
+	assert.equal(fast.compat.thinkingFormat, "openrouter");
+	assert.deepEqual(fast.samplingParams, { top_p: 0.9, service_tier: "priority" });
+	const plain = models.find((model) => model.id === "@pi-preset/plain") as Record<string, any>;
+	assert.equal(plain.requestModelId, "vendor/model");
+	assert.deepEqual(plain.compat.openRouterRouting, { sort: "price", zdr: true });
+	const missing = models.find((model) => model.id === "@pi-preset/missing") as Record<string, any>;
+	assert.equal(missing.requestModelId, "vendor/absent");
+	assert.equal(missing.reasoning, false);
+	assert.equal(missing.contextWindow, 128000);
+});
+
+test("offlineModels rebuilds local presets and drops removed ones", () => {
+	const config = normalizeConfig({
+		localPresets: { fast: { model: "vendor/model", suffix: ":nitro" } },
+	});
+	const stored = [
+		{ id: "vendor/model", name: "Model", compat: {}, samplingParams: { service_tier: "priority" } },
+		{ id: "@pi-preset/fast", name: "@pi-preset/fast", requestModelId: "old" },
+		{ id: "@pi-preset/gone", name: "@pi-preset/gone", requestModelId: "old" },
+	] as never;
+	const models = offlineModels(stored, [], config);
+	const fast = models.find((model) => model.id === "@pi-preset/fast") as Record<string, any>;
+	assert.equal(fast.requestModelId, "vendor/model:nitro");
+	assert.equal(models.filter((model) => model.id === "@pi-preset/fast").length, 1);
+	assert.equal(models.some((model) => model.id === "@pi-preset/gone"), false);
+});
+
+test("stored merges skip local presets and reapply leaves them unchanged", () => {
+	const preset = {
+		id: "@pi-preset/fast",
+		name: "@pi-preset/fast",
+		requestModelId: "vendor/model:nitro",
+	} as never;
+	assert.deepEqual(mergeStoredChatModels([], [preset]), []);
+	assert.deepEqual(reapplyStoredModels([preset], normalizeConfig({ defaultSuffix: ":nitro" })), [preset]);
+});
+
+test("anchorEnabledModels leaves local preset patterns unchanged", () => {
+	const [patterns, changed] = anchorEnabledModels(
+		[
+			"openrouter/@pi-preset/fast",
+			"openrouter/@pi-preset/fast{,:*}",
+			"openrouter/@pi-preset/*",
+			"openrouter/vendor/model:nitro",
+		],
+		normalizeConfig({}),
+	);
+	assert.equal(changed, 1);
+	assert.deepEqual(patterns, [
+		"openrouter/@pi-preset/fast",
+		"openrouter/@pi-preset/fast{,:*}",
+		"openrouter/@pi-preset/*",
+		"openrouter/vendor/model{,:*}",
+	]);
 });
