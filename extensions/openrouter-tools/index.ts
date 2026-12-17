@@ -17,13 +17,14 @@ import {
 	anchorEnabledModels,
 	loadConfig,
 	normalizeConfig,
+	normalizeRouting,
 	normalizeSuffix,
 	saveConfig,
 	type OpenRouterConfig,
 	type ServiceTier,
 } from "./config.js";
 import { requestJson } from "./http.js";
-import { editStringMap, providerRows, searchableList, valueRows, type ListRow } from "./ui.js";
+import { editRouting, editRoutingMap, editStringMap, searchableList, valueRows, type ListRow } from "./ui.js";
 
 const DESCRIPTION =
 	"Call an OpenRouter REST route with the stored API key. " +
@@ -80,7 +81,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("openrouter", {
-		description: "Configure OpenRouter suffixes, service tiers, and provider pins",
+		description: "Configure OpenRouter suffixes, service tiers, and provider routing",
 		handler: async (_args, ctx) => {
 			try {
 				await runOpenRouterCommand(ctx);
@@ -103,7 +104,7 @@ function suffixRows(): ListRow[] {
 	}));
 }
 
-function countOf(map: Record<string, unknown>): number {
+function countOf(map: object): number {
 	return Object.keys(map).length;
 }
 
@@ -112,10 +113,10 @@ function summaryText(config: OpenRouterConfig): string {
 		"OpenRouter routing",
 		`Default suffix: ${config.defaultSuffix || "(none)"}`,
 		`Service tier: ${config.serviceTier}`,
-		`Allow fallbacks: ${config.allowFallbacks ? "on" : "off"}`,
+		`Routing fields: ${countOf(config.routing)}`,
 		`Per-model suffixes: ${countOf(config.modelSuffixes)}`,
 		`Per-model service tiers: ${countOf(config.modelServiceTiers)}`,
-		`Per-model provider pins: ${countOf(config.modelProviderPins)}`,
+		`Per-model routing: ${countOf(config.modelRouting)}`,
 	].join("\n");
 }
 
@@ -144,10 +145,10 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 		const rows: ListRow[] = [
 			{ value: "default-suffix", label: `Default suffix: ${config.defaultSuffix || "(none)"}` },
 			{ value: "service-tier", label: `Service tier: ${config.serviceTier}` },
-			{ value: "allow-fallbacks", label: `Allow fallbacks: ${config.allowFallbacks ? "on" : "off"}` },
+			{ value: "routing", label: `Routing fields (${countOf(config.routing)})` },
 			{ value: "model-suffixes", label: `Per-model suffixes (${countOf(config.modelSuffixes)})` },
 			{ value: "model-tiers", label: `Per-model service tiers (${countOf(config.modelServiceTiers)})` },
-			{ value: "model-pins", label: `Per-model provider pins (${countOf(config.modelProviderPins)})` },
+			{ value: "model-routing", label: `Per-model routing (${countOf(config.modelRouting)})` },
 			{ value: "refresh", label: "Refresh models" },
 			{ value: "done", label: "Done" },
 		];
@@ -173,10 +174,9 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			await refreshModels(ctx);
 			continue;
 		}
-		if (choice === "allow-fallbacks") {
-			const picked = await searchableList(ctx, "Allow fallbacks", valueRows(["on", "off"]));
-			if (picked === undefined) continue;
-			config = { ...config, allowFallbacks: picked === "on" };
+		if (choice === "routing") {
+			const next = await editRouting(ctx, "Routing", config.routing, false);
+			config = { ...config, routing: normalizeRouting(next) };
 			await saveConfig(config);
 			await refreshModels(ctx);
 			continue;
@@ -199,12 +199,9 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			await refreshModels(ctx);
 			continue;
 		}
-		if (choice === "model-pins") {
-			const next = await editStringMap(ctx, "Per-model provider pins", config.modelProviderPins, (key) =>
-				providerRows(ctx, key),
-			);
-			if (JSON.stringify(next) === JSON.stringify(config.modelProviderPins)) continue;
-			config = { ...config, modelProviderPins: next };
+		if (choice === "model-routing") {
+			const next = await editRoutingMap(ctx, "Per-model routing", config.modelRouting);
+			config = { ...config, modelRouting: next };
 			await saveConfig(config);
 			await refreshModels(ctx);
 			continue;

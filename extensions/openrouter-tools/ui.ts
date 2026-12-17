@@ -19,7 +19,13 @@ import {
 	BASE_URL,
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
+	ROUTING_FIELDS,
+	formatRoutingFieldValue,
+	parseRoutingFieldValue,
 	stripRoutingSuffixes,
+	type ModelRoutingConfig,
+	type RoutingField,
+	type RoutingValue,
 } from "./config.js";
 import { requestJson } from "./http.js";
 
@@ -284,5 +290,104 @@ export async function editStringMap(
 		if (value === undefined) continue;
 		if (value === "") delete map[choice];
 		else map[choice] = value;
+	}
+}
+
+/** Describe one routing entry for a map row. */
+export function describeRoutingEntry(entry: ModelRoutingConfig): string {
+	const parts = Object.entries(entry).map(([field, value]) =>
+		`${field}=${value === null ? "null" : formatRoutingFieldValue(field as RoutingField, value as RoutingValue)}`,
+	);
+	return parts.length > 0 ? parts.join(", ") : "(none)";
+}
+
+/** Edit one routing object field by field. */
+export async function editRouting(
+	ctx: ExtensionCommandContext,
+	title: string,
+	entry: ModelRoutingConfig,
+	allowNull: boolean,
+): Promise<ModelRoutingConfig> {
+	const next: Record<string, RoutingValue | null> = { ...entry };
+	const backValue = "__routing_done__";
+	while (true) {
+		const rows: ListRow[] = [
+			...ROUTING_FIELDS.map((field) => {
+				const value = next[field];
+				const text =
+					value === undefined
+						? "(unset)"
+						: value === null
+							? "(removed)"
+							: formatRoutingFieldValue(field, value);
+				return { value: field, label: `${field}: ${text}` };
+			}),
+			{ value: backValue, label: "Back", detail: "close this list" },
+		];
+		const choice = await searchableList(ctx, title, rows);
+		if (choice === undefined || choice === backValue) return next as ModelRoutingConfig;
+		const field = choice as RoutingField;
+		const current = next[field];
+		const currentText =
+			current === undefined || current === null ? "" : formatRoutingFieldValue(field, current);
+		const input = await ctx.ui.input(field, currentText);
+		if (input === undefined) continue;
+		const trimmed = input.trim();
+		if (trimmed === "") {
+			delete next[field];
+			continue;
+		}
+		if (trimmed === "null" && allowNull) {
+			next[field] = null;
+			continue;
+		}
+		const parsed = parseRoutingFieldValue(field, trimmed);
+		if (parsed === undefined) {
+			ctx.ui.notify(`${field}: invalid value`, "warning");
+			continue;
+		}
+		next[field] = parsed;
+	}
+}
+
+/** Edit a per-model routing map. */
+export async function editRoutingMap(
+	ctx: ExtensionCommandContext,
+	title: string,
+	entries: Record<string, ModelRoutingConfig>,
+): Promise<Record<string, ModelRoutingConfig>> {
+	const map: Record<string, ModelRoutingConfig> = { ...entries };
+	const addValue = "__routing_add__";
+	const backValue = "__routing_done__";
+	while (true) {
+		const rows: ListRow[] = [
+			...Object.entries(map).map(([key, entry]) => ({
+				value: key,
+				label: key,
+				detail: describeRoutingEntry(entry),
+			})),
+			{ value: addValue, label: "Add…", detail: "pick a model and set routing fields" },
+			{ value: backValue, label: "Back", detail: "close this list" },
+		];
+		const choice = await searchableList(ctx, title, rows);
+		if (choice === undefined || choice === backValue) return map;
+		if (choice === addValue) {
+			const modelId = await selectCanonicalModel(ctx, "Select OpenRouter model");
+			if (!modelId) continue;
+			const key = modelId.startsWith(`${PROVIDER}/`) ? modelId : `${PROVIDER}/${modelId}`;
+			const routing = await editRouting(ctx, title, {}, true);
+			if (Object.keys(routing).length === 0) continue;
+			map[key] = routing;
+			continue;
+		}
+		const action = await ctx.ui.select(choice, ["Edit", "Remove", "Back"]);
+		if (action === undefined || action === "Back") continue;
+		if (action === "Remove") {
+			delete map[choice];
+			continue;
+		}
+		const routing = await editRouting(ctx, title, map[choice] ?? {}, true);
+		if (Object.keys(routing).length === 0) delete map[choice];
+		else map[choice] = routing;
 	}
 }
