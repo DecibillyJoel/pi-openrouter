@@ -30,8 +30,8 @@ export interface OpenRouterConfig {
 	modelSuffixes: Record<string, string>;
 	serviceTier: ServiceTier;
 	modelServiceTiers: Record<string, ServiceTier>;
-	modelProviderPins: Record<string, string>;
-	allowFallbacks: boolean;
+	routing: RoutingConfig;
+	modelRouting: Record<string, ModelRoutingConfig>;
 }
 
 /** Default routing settings. */
@@ -40,8 +40,8 @@ export const DEFAULT_CONFIG: OpenRouterConfig = {
 	modelSuffixes: {},
 	serviceTier: "auto",
 	modelServiceTiers: {},
-	modelProviderPins: {},
-	allowFallbacks: true,
+	routing: {},
+	modelRouting: {},
 };
 
 function isRecord(value: unknown): value is { [key: string]: unknown } {
@@ -308,10 +308,20 @@ export function normalizeConfig(raw: unknown): OpenRouterConfig {
 			if (SERVICE_TIERS.includes(value as ServiceTier)) modelServiceTiers[key] = value as ServiceTier;
 		}
 	}
-	const modelProviderPins: Record<string, string> = {};
+	const routing = normalizeRouting(source.routing);
+	if (typeof source.allowFallbacks === "boolean" && routing.allow_fallbacks === undefined) {
+		routing.allow_fallbacks = source.allowFallbacks;
+	}
+	const modelRouting = normalizeModelRouting(source.modelRouting);
 	if (isRecord(source.modelProviderPins)) {
-		for (const [key, value] of Object.entries(source.modelProviderPins)) {
-			if (typeof value === "string" && value.trim()) modelProviderPins[key] = value.trim();
+		for (const [rawKey, value] of Object.entries(source.modelProviderPins)) {
+			if (typeof value !== "string") continue;
+			const pin = value.trim();
+			if (!pin) continue;
+			const key = configKeyVariants(rawKey).find((variant) => variant in modelRouting) ?? rawKey;
+			const entry: ModelRoutingConfig = { ...(modelRouting[key] ?? {}) };
+			if (entry.order === undefined) entry.order = [pin];
+			modelRouting[key] = entry;
 		}
 	}
 	return {
@@ -319,8 +329,8 @@ export function normalizeConfig(raw: unknown): OpenRouterConfig {
 		modelSuffixes,
 		serviceTier: normalizeTier(source.serviceTier),
 		modelServiceTiers,
-		modelProviderPins,
-		allowFallbacks: typeof source.allowFallbacks === "boolean" ? source.allowFallbacks : true,
+		routing,
+		modelRouting,
 	};
 }
 
@@ -348,9 +358,19 @@ export function serviceTierFor(config: OpenRouterConfig, canonicalId: string): S
 	return lookupValue(config.modelServiceTiers, canonicalId) ?? config.serviceTier;
 }
 
-/** Return the configured provider pin for one canonical model id. */
-export function providerPinFor(config: OpenRouterConfig, canonicalId: string): string {
-	return lookupValue(config.modelProviderPins, canonicalId) ?? "";
+/** Merge the global routing defaults with one model's overrides. */
+export function routingFor(config: OpenRouterConfig, modelId: string): RoutingConfig {
+	const merged: Record<string, unknown> = { ...config.routing };
+	const override = lookupValue(config.modelRouting, modelId);
+	if (override) {
+		for (const field of ROUTING_FIELDS) {
+			const value = override[field];
+			if (value === undefined) continue;
+			if (value === null) delete merged[field];
+			else merged[field] = value;
+		}
+	}
+	return merged as RoutingConfig;
 }
 
 /** Remove routing suffixes from a model id and keep catalog variants. */
@@ -380,8 +400,8 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 	if (suffix === ":free" && stripped.endsWith(":free")) suffix = "";
 	const next: { id: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id: `${stripped}${suffix}` };
 	const compat: { openRouterRouting?: unknown; [key: string]: unknown } = { ...(source.compat ?? {}) };
-	const pin = providerPinFor(config, configId);
-	if (pin) compat.openRouterRouting = { order: [pin], allow_fallbacks: config.allowFallbacks };
+	const routing = routingFor(config, configId);
+	if (Object.keys(routing).length) compat.openRouterRouting = routing;
 	else delete compat.openRouterRouting;
 	if (Object.keys(compat).length || source.compat !== undefined) next.compat = compat;
 	else delete next.compat;

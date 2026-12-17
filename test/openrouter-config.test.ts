@@ -10,28 +10,28 @@ import {
 	normalizeRouting,
 	normalizeSuffix,
 	parseRoutingFieldValue,
-	providerPinFor,
 	resolveSuffix,
 	serviceTierFor,
+	routingFor,
 	stripRoutingSuffixes,
 	suffixFor,
 } from "../extensions/openrouter-tools/config.ts";
 
 test("normalizeConfig keeps valid values and drops invalid values", () => {
 	const config = normalizeConfig({
-		defaultSuffix: ":nitro",
-		modelSuffixes: { "vendor/model": ":floor", bad: 1 },
+		defaultSuffix: ":NITRO",
+		modelSuffixes: { "vendor/model": ":floor", "vendor/bad": ":nope" },
 		serviceTier: "priority",
-		modelServiceTiers: { "vendor/model": "flex", other: "bogus" },
-		modelProviderPins: { "vendor/model": "fireworks/us" },
-		allowFallbacks: false,
+		modelServiceTiers: { "vendor/model": "flex", "vendor/bad": "turbo" },
+		routing: { sort: "throughput" },
+		modelRouting: { "vendor/model": { zdr: true } },
 	});
 	assert.equal(config.defaultSuffix, ":nitro");
 	assert.deepEqual(config.modelSuffixes, { "vendor/model": ":floor" });
 	assert.equal(config.serviceTier, "priority");
 	assert.deepEqual(config.modelServiceTiers, { "vendor/model": "flex" });
-	assert.deepEqual(config.modelProviderPins, { "vendor/model": "fireworks/us" });
-	assert.equal(config.allowFallbacks, false);
+	assert.deepEqual(config.routing, { sort: "throughput" });
+	assert.deepEqual(config.modelRouting, { "vendor/model": { zdr: true } });
 	assert.deepEqual(normalizeConfig(null), DEFAULT_CONFIG);
 });
 
@@ -42,17 +42,73 @@ test("normalizeSuffix adds one colon and rejects unknown values", () => {
 	assert.equal(normalizeSuffix(":unknown"), "");
 });
 
-test("per-model values win and accept a provider prefix", () => {
+test("per-model routing values win and accept a provider prefix", () => {
 	const config = normalizeConfig({
-		defaultSuffix: ":nitro",
-		modelSuffixes: { "openrouter/vendor/model": ":exacto" },
-		serviceTier: "priority",
-		modelServiceTiers: { "vendor/model": "flex" },
-		modelProviderPins: { "openrouter/vendor/model": "fireworks/us" },
+		modelRouting: { "openrouter/vendor/model": { sort: "latency" } },
 	});
-	assert.equal(suffixFor(config, "vendor/model"), ":exacto");
-	assert.equal(serviceTierFor(config, "vendor/model"), "flex");
-	assert.equal(providerPinFor(config, "vendor/model"), "fireworks/us");
+	assert.equal(routingFor(config, "vendor/model").sort, "latency");
+	assert.equal(routingFor(config, "openrouter/vendor/model").sort, "latency");
+	assert.equal(routingFor(config, "vendor/other").sort, undefined);
+});
+
+test("normalizeConfig migrates allowFallbacks and modelProviderPins", () => {
+	const config = normalizeConfig({
+		routing: { sort: "throughput" },
+		allowFallbacks: false,
+		modelProviderPins: { "vendor/model": " fireworks/us " },
+		modelRouting: { "openrouter/vendor/model": { max_price: { prompt: 0.3 } } },
+	});
+	assert.deepEqual(config.routing, { sort: "throughput", allow_fallbacks: false });
+	assert.deepEqual(config.modelRouting, {
+		"openrouter/vendor/model": { max_price: { prompt: 0.3 }, order: ["fireworks/us"] },
+	});
+	assert.deepEqual(Object.keys(config).sort(), [
+		"defaultSuffix",
+		"modelRouting",
+		"modelServiceTiers",
+		"modelSuffixes",
+		"routing",
+		"serviceTier",
+	]);
+});
+
+test("normalizeConfig migration keeps explicit routing fields", () => {
+	const config = normalizeConfig({
+		routing: { allow_fallbacks: true },
+		allowFallbacks: false,
+		modelProviderPins: { "vendor/model": "pin" },
+		modelRouting: { "vendor/model": { order: ["other"] } },
+	});
+	assert.equal(config.routing.allow_fallbacks, true);
+	assert.deepEqual(config.modelRouting["vendor/model"], { order: ["other"] });
+});
+
+test("routingFor merges global and model fields", () => {
+	const config = normalizeConfig({
+		routing: { sort: "throughput", max_price: { prompt: 0.3, completion: 1.5 }, allow_fallbacks: true },
+		modelRouting: { "openrouter/vendor/model": { max_price: { prompt: 0.5 }, allow_fallbacks: null } },
+	});
+	assert.deepEqual(routingFor(config, "vendor/model"), {
+		sort: "throughput",
+		max_price: { prompt: 0.5 },
+	});
+	assert.deepEqual(routingFor(config, "vendor/model:nitro"), {
+		sort: "throughput",
+		max_price: { prompt: 0.5 },
+	});
+	assert.deepEqual(routingFor(config, "vendor/other"), {
+		sort: "throughput",
+		max_price: { prompt: 0.3, completion: 1.5 },
+		allow_fallbacks: true,
+	});
+});
+
+test("routingFor can end empty after null removals", () => {
+	const config = normalizeConfig({
+		routing: { sort: "throughput" },
+		modelRouting: { "vendor/model": { sort: null } },
+	});
+	assert.deepEqual(routingFor(config, "vendor/model"), {});
 });
 
 test("stripRoutingSuffixes removes routing suffixes and keeps catalog variants", () => {
@@ -72,8 +128,7 @@ test("applyModelSettings sets model id, provider routing, and service tier", () 
 	const config = normalizeConfig({
 		defaultSuffix: ":nitro",
 		serviceTier: "priority",
-		modelProviderPins: { "vendor/model": "fireworks/us" },
-		allowFallbacks: false,
+		routing: { order: ["fireworks/us"], allow_fallbacks: false },
 	});
 	const source = {
 		id: "vendor/model:floor",
@@ -96,7 +151,7 @@ test("applyModelSettings sets model id, provider routing, and service tier", () 
 	assert.deepEqual((next as any).samplingParams, { service_tier: "priority", top_p: 0.9 });
 });
 
-test("applyModelSettings clears an old pin and service tier", () => {
+test("applyModelSettings clears old routing and service tier", () => {
 	const config = normalizeConfig({});
 	const source = {
 		id: "vendor/model:nitro",

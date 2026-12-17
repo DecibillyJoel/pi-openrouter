@@ -77,7 +77,6 @@ test("synthesizeModels applies suffix, pin, tier, and adds presets", () => {
 	assert.ok(main);
 	assert.deepEqual(main.compat.openRouterRouting, {
 		order: ["fireworks/us"],
-		allow_fallbacks: true,
 	});
 	assert.equal(main.samplingParams.service_tier, "priority");
 	const free = models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-1214:free:nitro") as any;
