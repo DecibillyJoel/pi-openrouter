@@ -86,7 +86,7 @@ test("synthesizeModels applies suffix, pin, tier, and adds presets", () => {
 	assert.equal(preset.name, "My Preset");
 	assert.equal(preset.contextWindow, 1048576);
 	assert.equal(preset.compat.openRouterRouting, undefined);
-	assert.equal(preset.samplingParams, undefined);
+	assert.equal(preset.samplingParams.service_tier, "priority");
 });
 
 test("a preset without a catalog match still appears", () => {

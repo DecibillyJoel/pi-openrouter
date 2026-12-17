@@ -10,11 +10,13 @@ import {
 	normalizeRouting,
 	normalizeSuffix,
 	parseRoutingFieldValue,
+	reapplyStoredModels,
 	resolveSuffix,
 	serviceTierFor,
 	routingFor,
 	stripRoutingSuffixes,
 	suffixFor,
+	synthesizeModels,
 } from "../extensions/openrouter-tools/config.ts";
 
 test("normalizeConfig keeps valid values and drops invalid values", () => {
@@ -254,4 +256,47 @@ test("formatRoutingFieldValue renders text forms", () => {
 	assert.equal(formatRoutingFieldValue("max_price", { prompt: 0.38, completion: 1.5 }), "prompt=0.38,completion=1.5");
 	assert.equal(formatRoutingFieldValue("preferred_min_throughput", 120), "120");
 	assert.equal(formatRoutingFieldValue("preferred_min_throughput", { p50: 100, p90: 50 }), "p50=100,p90=50");
+});
+
+test("synthesizeModels applies routing to preset models", () => {
+	const catalog = [
+		{
+			id: "vendor/model",
+			name: "Vendor Model",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128000,
+			maxTokens: 8192,
+		},
+	];
+	const presets = [{ slug: "fast", name: "Fast", modelId: "vendor/model" }];
+	const config = normalizeConfig({
+		routing: { sort: "throughput", max_price: { prompt: 0.38, completion: 1.5 } },
+	});
+	const preset = synthesizeModels(catalog as never, presets, config).find((model) => model.id === "@preset/fast");
+	assert.deepEqual((preset as never as { compat: { openRouterRouting: unknown } }).compat.openRouterRouting, {
+		sort: "throughput",
+		max_price: { prompt: 0.38, completion: 1.5 },
+	});
+	const bare = synthesizeModels(catalog as never, presets, normalizeConfig({})).find((model) => model.id === "@preset/fast");
+	assert.equal((bare as never as { compat?: { openRouterRouting?: unknown } }).compat?.openRouterRouting, undefined);
+});
+
+test("reapplyStoredModels applies routing to preset models", () => {
+	const stored = [
+		{
+			id: "@preset/fast",
+			name: "Fast",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128000,
+			maxTokens: 8192,
+		},
+	];
+	const models = reapplyStoredModels(stored as never, normalizeConfig({ routing: { sort: "throughput" } }));
+	assert.deepEqual((models[0] as never as { compat: { openRouterRouting: unknown } }).compat.openRouterRouting, {
+		sort: "throughput",
+	});
 });

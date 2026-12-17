@@ -392,13 +392,17 @@ export function resolveSuffix(config: OpenRouterConfig, canonicalId: string, cat
 }
 
 /** Return a copy of one model with the configured suffix, pin, and tier. */
-export function applyModelSettings<T extends ProviderModelConfig>(model: T, config: OpenRouterConfig, catalogIds?: ReadonlySet<string>): T {
+export function applyModelSettings<T extends ProviderModelConfig>(model: T, config: OpenRouterConfig, catalogIds?: ReadonlySet<string>, options?: { keepId?: boolean }): T {
 	const source = model as unknown as { id: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } };
 	const stripped = stripRoutingSuffixes(source.id);
 	const configId = stripped.endsWith(":free") ? stripped.slice(0, -":free".length) : stripped;
-	let suffix = resolveSuffix(config, configId, catalogIds);
-	if (suffix === ":free" && stripped.endsWith(":free")) suffix = "";
-	const next: { id: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id: `${stripped}${suffix}` };
+	let id = source.id;
+	if (!options?.keepId) {
+		let suffix = resolveSuffix(config, configId, catalogIds);
+		if (suffix === ":free" && stripped.endsWith(":free")) suffix = "";
+		id = `${stripped}${suffix}`;
+	}
+	const next: { id: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id };
 	const compat: { openRouterRouting?: unknown; [key: string]: unknown } = { ...(source.compat ?? {}) };
 	const routing = routingFor(config, configId);
 	if (Object.keys(routing).length) compat.openRouterRouting = routing;
@@ -541,7 +545,7 @@ export function synthesizeModels(catalog: readonly ProviderModelConfig[], preset
 		if (seen.has(id)) continue;
 		const exact = preset.modelId ? sourceById.get(preset.modelId) : undefined;
 		const stripped = preset.modelId ? sourceById.get(stripRoutingSuffixes(preset.modelId)) : undefined;
-		models.push(presetModel(preset, exact ?? stripped));
+		models.push(applyModelSettings(presetModel(preset, exact ?? stripped), config, catalogIds, { keepId: true }));
 		seen.add(id);
 	}
 	return models;
@@ -562,13 +566,13 @@ export function mergeStoredChatModels(catalog: readonly ProviderModelConfig[], s
 	return merged;
 }
 
-/** Reapply routing settings to stored models. Preset entries stay unchanged. */
+/** Reapply routing settings to stored models, including preset entries. */
 export function reapplyStoredModels(models: readonly ProviderModelConfig[], config: OpenRouterConfig): ProviderModelConfig[] {
 	const catalogIds = new Set(models.map((model) => model.id));
 	return models.map((model) => {
-		if (model.id.startsWith("@preset/")) return model;
 		const type = (model as { type?: string }).type;
 		if (type && type !== "chat") return model;
+		if (model.id.startsWith("@preset/")) return applyModelSettings(model, config, catalogIds, { keepId: true });
 		return applyModelSettings(model, config, catalogIds);
 	});
 }
