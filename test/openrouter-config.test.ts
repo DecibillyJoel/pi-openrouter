@@ -5,7 +5,12 @@ import {
 	applyModelSettings,
 	DEFAULT_CONFIG,
 	formatRoutingFieldValue,
+	isValidPresetName,
+	localPresetRequestModel,
+	localPresetRouting,
+	localPresetTier,
 	normalizeConfig,
+	normalizeLocalPresets,
 	normalizeModelRouting,
 	normalizeRouting,
 	normalizeSuffix,
@@ -67,6 +72,7 @@ test("normalizeConfig migrates allowFallbacks and modelProviderPins", () => {
 	});
 	assert.deepEqual(Object.keys(config).sort(), [
 		"defaultSuffix",
+		"localPresets",
 		"modelRouting",
 		"modelServiceTiers",
 		"modelSuffixes",
@@ -320,4 +326,63 @@ test("offlineModels applies routing to stored preset models", () => {
 	assert.equal(fast.samplingParams, undefined);
 	const old = models.find((model) => model.id === "@preset/old") as any;
 	assert.deepEqual(old.compat.openRouterRouting, { sort: "throughput" });
+});
+
+test("normalizeLocalPresets drops bad names and keeps valid overrides", () => {
+	const presets = normalizeLocalPresets({
+		fast: {
+			model: " vendor/model:nitro ",
+			suffix: ":free",
+			serviceTier: "priority",
+			routing: { sort: "throughput", zdr: null },
+		},
+		"bad name": { model: "vendor/other" },
+		"bad/name": { model: "vendor/other" },
+		empty: {},
+		invalid: { model: "vendor/model", suffix: ":bogus", serviceTier: "turbo", routing: { sort: "nope" } },
+	});
+	assert.deepEqual(Object.keys(presets), ["fast", "invalid"]);
+	assert.deepEqual(presets.fast, {
+		model: "vendor/model",
+		suffix: ":free",
+		serviceTier: "priority",
+		routing: { sort: "throughput", zdr: null },
+	});
+	assert.deepEqual(presets.invalid, { model: "vendor/model" });
+	assert.equal(isValidPresetName("fast"), true);
+	assert.equal(isValidPresetName(""), false);
+	assert.equal(isValidPresetName("bad name"), false);
+	assert.equal(isValidPresetName("bad/name"), false);
+});
+
+test("local resolution ignores target per-model overrides", () => {
+	const config = normalizeConfig({
+		defaultSuffix: ":floor",
+		serviceTier: "flex",
+		routing: { sort: "price", zdr: true },
+		modelSuffixes: { "vendor/model": ":nitro" },
+		modelServiceTiers: { "vendor/model": "priority" },
+		modelRouting: { "vendor/model": { sort: "latency" } },
+		localPresets: {
+			fast: {
+				model: "vendor/model",
+				suffix: ":nitro",
+				serviceTier: "priority",
+				routing: { sort: "throughput", zdr: null },
+			},
+			plain: { model: "vendor/model" },
+			free: { model: "vendor/model", suffix: ":free" },
+		},
+	});
+	const fast = config.localPresets.fast;
+	const plain = config.localPresets.plain;
+	const free = config.localPresets.free;
+	assert.equal(localPresetRequestModel(config, fast), "vendor/model:nitro");
+	assert.equal(localPresetTier(config, fast), "priority");
+	assert.deepEqual(localPresetRouting(config, fast), { sort: "throughput" });
+	assert.equal(localPresetRequestModel(config, plain), "vendor/model:floor");
+	assert.equal(localPresetTier(config, plain), "flex");
+	assert.deepEqual(localPresetRouting(config, plain), { sort: "price", zdr: true });
+	assert.equal(localPresetRequestModel(config, free), "vendor/model");
+	assert.equal(localPresetRequestModel(config, free, new Set(["vendor/model:free"])), "vendor/model:free");
 });

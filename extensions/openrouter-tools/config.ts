@@ -12,6 +12,9 @@ export const REQUEST_TIMEOUT_MS = 90_000;
 /** The provider id whose stored credential the tool uses. */
 export const PROVIDER = "openrouter";
 
+/** The id prefix for local preset models. */
+export const LOCAL_PRESET_PREFIX = "@pi-preset/";
+
 /** Service tiers the UI offers. */
 export const SERVICE_TIERS = ["auto", "default", "flex", "priority", "ultrafast"] as const;
 
@@ -32,6 +35,7 @@ export interface OpenRouterConfig {
 	modelServiceTiers: Record<string, ServiceTier>;
 	routing: RoutingConfig;
 	modelRouting: Record<string, ModelRoutingConfig>;
+	localPresets: Record<string, LocalPreset>;
 }
 
 /** Default routing settings. */
@@ -42,6 +46,7 @@ export const DEFAULT_CONFIG: OpenRouterConfig = {
 	modelServiceTiers: {},
 	routing: {},
 	modelRouting: {},
+	localPresets: {},
 };
 
 function isRecord(value: unknown): value is { [key: string]: unknown } {
@@ -116,6 +121,14 @@ export interface RoutingConfig {
 }
 
 export type ModelRoutingConfig = { [K in keyof RoutingConfig]?: RoutingConfig[K] | null };
+
+/** One local preset. It resolves against the global settings only. */
+export interface LocalPreset {
+	model: string;
+	suffix?: string;
+	serviceTier?: ServiceTier;
+	routing?: ModelRoutingConfig;
+}
 
 export type RoutingValue = boolean | string | number | string[] | MaxPrice | LatencyPercentiles;
 
@@ -201,24 +214,88 @@ export function normalizeRouting(raw: unknown): RoutingConfig {
 	return routing as RoutingConfig;
 }
 
+function normalizeRoutingEntry(raw: unknown): ModelRoutingConfig | undefined {
+	if (!isRecord(raw)) return undefined;
+	const entry: Record<string, RoutingValue | null> = {};
+	for (const field of ROUTING_FIELDS) {
+		if (raw[field] === null) {
+			entry[field] = null;
+			continue;
+		}
+		const normalized = normalizeRoutingValue(field, raw[field]);
+		if (normalized !== undefined) entry[field] = normalized;
+	}
+	return Object.keys(entry).length > 0 ? (entry as ModelRoutingConfig) : undefined;
+}
+
 /** Keep per-model routing overrides. A null value removes the inherited field. */
 export function normalizeModelRouting(raw: unknown): Record<string, ModelRoutingConfig> {
-	if (!isRecord(raw)) return {};
 	const result: Record<string, ModelRoutingConfig> = {};
+	if (!isRecord(raw)) return result;
 	for (const [key, value] of Object.entries(raw)) {
-		if (!isRecord(value)) continue;
-		const entry: Record<string, RoutingValue | null> = {};
-		for (const field of ROUTING_FIELDS) {
-			if (value[field] === null) {
-				entry[field] = null;
-				continue;
-			}
-			const normalized = normalizeRoutingValue(field, value[field]);
-			if (normalized !== undefined) entry[field] = normalized;
-		}
-		if (Object.keys(entry).length) result[key] = entry as ModelRoutingConfig;
+		const entry = normalizeRoutingEntry(value);
+		if (entry) result[key] = entry;
 	}
 	return result;
+}
+
+/** Return true when a local preset name is valid. */
+export function isValidPresetName(value: string): boolean {
+	return value.length > 0 && !/[\s/]/.test(value);
+}
+
+/** Normalize the local preset map. Invalid names and empty presets drop out. */
+export function normalizeLocalPresets(raw: unknown): Record<string, LocalPreset> {
+	const result: Record<string, LocalPreset> = {};
+	if (!isRecord(raw)) return result;
+	for (const [key, value] of Object.entries(raw)) {
+		const name = key.trim();
+		if (!isValidPresetName(name) || !isRecord(value)) continue;
+		if (typeof value.model !== "string") continue;
+		const model = stripRoutingSuffixes(value.model.trim());
+		if (!model) continue;
+		const preset: LocalPreset = { model };
+		if (typeof value.suffix === "string") {
+			const suffix = normalizeSuffix(value.suffix);
+			if (suffix) preset.suffix = suffix;
+		}
+		if (typeof value.serviceTier === "string") {
+			const tier = normalizeTier(value.serviceTier);
+			if (tier !== "auto") preset.serviceTier = tier;
+		}
+		const routing = normalizeRoutingEntry(value.routing);
+		if (routing) preset.routing = routing;
+		result[name] = preset;
+	}
+	return result;
+}
+
+/** Return the request model id for a local preset. */
+export function localPresetRequestModel(
+	config: OpenRouterConfig,
+	preset: LocalPreset,
+	catalogIds?: ReadonlySet<string>,
+): string {
+	const suffix = preset.suffix ?? config.defaultSuffix;
+	if (suffix === ":free") return catalogIds?.has(`${preset.model}:free`) ? `${preset.model}:free` : preset.model;
+	return `${preset.model}${suffix}`;
+}
+
+/** Return the service tier for a local preset. */
+export function localPresetTier(config: OpenRouterConfig, preset: LocalPreset): ServiceTier {
+	return preset.serviceTier ?? config.serviceTier;
+}
+
+/** Return the routing for a local preset. Global routing is the base layer. */
+export function localPresetRouting(config: OpenRouterConfig, preset: LocalPreset): RoutingConfig {
+	const result: Record<string, unknown> = { ...config.routing };
+	for (const field of ROUTING_FIELDS) {
+		const value = preset.routing?.[field];
+		if (value === undefined) continue;
+		if (value === null) delete result[field];
+		else result[field] = value;
+	}
+	return result as RoutingConfig;
 }
 
 /** Parse one routing field from menu text. Invalid text gives undefined. */
@@ -331,6 +408,7 @@ export function normalizeConfig(raw: unknown): OpenRouterConfig {
 		modelServiceTiers,
 		routing,
 		modelRouting,
+		localPresets: normalizeLocalPresets(source.localPresets),
 	};
 }
 
