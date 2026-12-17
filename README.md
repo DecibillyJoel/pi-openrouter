@@ -14,6 +14,7 @@ With this package you can:
 
 - Set an OpenRouter routing suffix or a service tier per model.
 - Set OpenRouter provider routing fields, globally or for one model.
+- Use a local preset to save a model slug with its own suffix, service tier and routing fields.
 - Use the OpenRouter presets on your account as models.
 - Call any OpenRouter REST route from a tool.
 
@@ -29,7 +30,7 @@ pi loads the entry point declared under the `pi` key in `package.json`: `extensi
 
 The extension adds one command and one tool:
 
-- `/openrouter` opens the menu for routing fields, service tiers and suffixes.
+- `/openrouter` opens the menu to configure OpenRouter suffixes, service tiers, provider routing, and local presets.
 - `openrouter_request` calls any route under `https://openrouter.ai/api/v1`.
 
 ## Configuration
@@ -45,7 +46,8 @@ The default block:
   "serviceTier": "auto",
   "modelServiceTiers": {},
   "routing": {},
-  "modelRouting": {}
+  "modelRouting": {},
+  "localPresets": {}
 }
 ```
 
@@ -94,13 +96,30 @@ A tier other than `auto` sets `samplingParams.service_tier`. The `auto` tier rem
 - `Per-model routing (<n>)`
 - `Per-model suffixes (<n>)`
 - `Per-model service tiers (<n>)`
+- `Local presets (<count>)`
 - `Refresh models`
 - `Done`
 
 Each change saves the settings and refreshes the OpenRouter catalog. Without a UI, the command prints a summary.
 
-On session start, the extension rewrites each `openrouter/<model>` entry in `enabledModels` to `openrouter/<model>{,:*}`. It skips `@preset/` ids and patterns with `{`.
+On session start, the extension rewrites each `openrouter/<model>` entry in `enabledModels` to `openrouter/<model>{,:*}`. It skips `@preset/` and `@pi-preset/` ids and patterns with `{`.
 
+## Local presets
+
+A local preset is an alias for one model slug. The model list shows it as `@pi-preset/<name>`. The preset sets its own suffix, service tier and routing fields. The resolver applies the global settings and the preset overrides only. It ignores per-model overrides for the target model.
+
+| Key | Meaning |
+| --- | --- |
+| `model` | Target model slug, without a routing suffix. |
+| `suffix` | Optional suffix for the preset. Default: `defaultSuffix`. |
+| `serviceTier` | Optional service tier for the preset. Default: `serviceTier`. |
+| `routing` | Optional routing fields for the preset. A `null` value removes a global field. |
+
+A preset name is non-empty and contains no whitespace and no `/`. The target picker skips `@preset/` and `@pi-preset/` ids.
+
+The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. A broad glob stays unchanged.
+
+The extension sends the target slug with the resolved suffix in the request. The model list and the session records keep the `@pi-preset/<name>` id.
 ## OpenRouter catalog
 
 The extension refreshes the OpenRouter catalog through the provider wrapper. It fetches `GET /models/user` with your account key. That route lists the chat models your account can use.
