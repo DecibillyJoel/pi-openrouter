@@ -592,7 +592,17 @@ export function describeLocalPreset(preset: LocalPreset): string {
 	if (preset.serviceTier) parts.push(`tier=${preset.serviceTier}`);
 	const routing = describeRoutingEntry(preset.routing ?? {});
 	if (routing !== "(none)") parts.push(routing);
+	if (preset.strictTools !== undefined) parts.push(`strictTools=${preset.strictTools}`);
 	return parts.join(", ");
+}
+
+/** Rows for one strict tool value. An empty value defers to the global setting. */
+export function strictRows(): ListRow[] {
+	return [
+		{ value: "", label: "(global default)" },
+		{ value: "false", label: "false" },
+		{ value: "true", label: "true" },
+	];
 }
 
 function presetSuffixRows(): ListRow[] {
@@ -624,6 +634,10 @@ export async function editLocalPreset(
 			{ value: "model", label: `Model: ${current.model}` },
 			{ value: "suffix", label: `Suffix: ${current.suffix ?? "(global default)"}` },
 			{ value: "tier", label: `Service tier: ${current.serviceTier ?? "(global default)"}` },
+			{
+				value: "strict",
+				label: `Strict tools: ${current.strictTools === undefined ? "(global default)" : String(current.strictTools)}`,
+			},
 			{ value: "routing", label: `Routing fields: ${describeRoutingEntry(current.routing ?? {})}` },
 			{ value: backValue, label: "Back", detail: "close this preset" },
 		];
@@ -650,6 +664,13 @@ export async function editLocalPreset(
 			if (picked === undefined) continue;
 			if (picked === "") delete current.serviceTier;
 			else current.serviceTier = picked as ServiceTier;
+			continue;
+		}
+		if (choice === "strict") {
+			const picked = await searchableList(ctx, "Strict tools", strictRows());
+			if (picked === undefined) continue;
+			if (picked === "") delete current.strictTools;
+			else current.strictTools = picked === "true";
 			continue;
 		}
 		if (choice === "routing") {

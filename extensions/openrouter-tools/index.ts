@@ -31,6 +31,7 @@ import {
 	editRoutingMap,
 	editStringMap,
 	searchableList,
+	strictRows,
 	valueRows,
 	type ListRow,
 } from "./ui.js";
@@ -90,7 +91,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("openrouter", {
-		description: "Configure OpenRouter suffixes, service tiers, provider routing, and local presets",
+		description: "Configure OpenRouter suffixes, service tiers, provider routing, strict tools, and local presets",
 		handler: async (_args, ctx) => {
 			try {
 				await runOpenRouterCommand(ctx);
@@ -117,6 +118,21 @@ function countOf(map: object): number {
 	return Object.keys(map).length;
 }
 
+function booleanMapToText(map: Record<string, boolean>): Record<string, string> {
+	const result: Record<string, string> = {};
+	for (const [key, value] of Object.entries(map)) result[key] = String(value);
+	return result;
+}
+
+function textMapToBoolean(map: Record<string, string>): Record<string, boolean> {
+	const result: Record<string, boolean> = {};
+	for (const [key, value] of Object.entries(map)) {
+		if (value === "true") result[key] = true;
+		else if (value === "false") result[key] = false;
+	}
+	return result;
+}
+
 function summaryText(config: OpenRouterConfig): string {
 	return [
 		"OpenRouter routing",
@@ -126,6 +142,8 @@ function summaryText(config: OpenRouterConfig): string {
 		`Per-model suffixes: ${countOf(config.modelSuffixes)}`,
 		`Per-model service tiers: ${countOf(config.modelServiceTiers)}`,
 		`Per-model routing: ${countOf(config.modelRouting)}`,
+		`Strict tools: ${config.strictTools === undefined ? "default" : config.strictTools ? "on" : "off"}`,
+		`Per-model strict tools: ${countOf(config.modelStrictTools)}`,
 		`Local presets: ${countOf(config.localPresets)}`,
 	].join("\n");
 }
@@ -158,7 +176,12 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			{ value: "routing", label: `Routing fields (${countOf(config.routing)})` },
 			{ value: "model-suffixes", label: `Per-model suffixes (${countOf(config.modelSuffixes)})` },
 			{ value: "model-tiers", label: `Per-model service tiers (${countOf(config.modelServiceTiers)})` },
+			{
+				value: "strict-tools",
+				label: `Strict tools: ${config.strictTools === undefined ? "default" : config.strictTools ? "on" : "off"}`,
+			},
 			{ value: "model-routing", label: `Per-model routing (${countOf(config.modelRouting)})` },
+			{ value: "model-strict-tools", label: `Per-model strict tools (${countOf(config.modelStrictTools)})` },
 			{ value: "local-presets", label: `Local presets (${countOf(config.localPresets)})` },
 			{ value: "refresh", label: "Refresh models" },
 			{ value: "done", label: "Done" },
@@ -213,6 +236,27 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 		if (choice === "model-routing") {
 			const next = await editRoutingMap(ctx, "Per-model routing", config.modelRouting);
 			config = { ...config, modelRouting: next };
+			await saveConfig(config);
+			await refreshModels(ctx);
+			continue;
+		}
+		if (choice === "strict-tools") {
+			const picked = await searchableList(ctx, "Strict tools", strictRows());
+			if (picked === undefined) continue;
+			const next: OpenRouterConfig = { ...config };
+			if (picked === "") delete next.strictTools;
+			else next.strictTools = picked === "true";
+			config = next;
+			await saveConfig(config);
+			await refreshModels(ctx);
+			continue;
+		}
+		if (choice === "model-strict-tools") {
+			const edited = await editStringMap(ctx, "Per-model strict tools", booleanMapToText(config.modelStrictTools), () =>
+				strictRows().filter((row) => row.value !== ""),
+			);
+			if (JSON.stringify(edited) === JSON.stringify(booleanMapToText(config.modelStrictTools))) continue;
+			config = { ...config, modelStrictTools: textMapToBoolean(edited) };
 			await saveConfig(config);
 			await refreshModels(ctx);
 			continue;

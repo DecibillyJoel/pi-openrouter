@@ -397,3 +397,48 @@ test("editRouting keeps a single limit value when Back closes the Percentiles su
 	const result = await editRouting(ctx as any, "Routing", { preferred_min_throughput: 50 }, false);
 	assert.deepEqual(result, { preferred_min_throughput: 50 });
 });
+
+test("editLocalPreset sets the strict tool value", async () => {
+	const ctx = makeUiCtx(["Strict tools: (global default)", "false", "Back"], []);
+	const result = await editLocalPreset(ctx as any, "Local presets", "fast", { model: "vendor/model" });
+	assert.deepEqual(result, { model: "vendor/model", strictTools: false });
+});
+
+test("editLocalPreset clears the strict tool value with the global default", async () => {
+	const ctx = makeUiCtx(["Strict tools: false", "(global default)", "Back"], []);
+	const result = await editLocalPreset(ctx as any, "Local presets", "fast", {
+		model: "vendor/model",
+		strictTools: false,
+	});
+	assert.deepEqual(result, { model: "vendor/model" });
+});
+
+test("the OpenRouter menu shows the strict tool rows", async () => {
+	const offered: string[][] = [];
+	const ctx: any = makeUiCtx([], [], [], offered);
+	ctx.hasUI = true;
+	ctx.ui.select = async (_title: string, options: string[]) => {
+		offered.push(options);
+		if (offered.length === 1) {
+			const row = options.find((label) => label.startsWith("Strict tools: "));
+			assert.ok(row, `missing strict tools row in ${options.join(", ")}`);
+			return row;
+		}
+		if (offered.length === 2) return undefined;
+		const preset = options.find((label) => label.startsWith("Per-model strict tools ("));
+		assert.ok(preset, `missing per-model strict tools row in ${options.join(", ")}`);
+		return preset;
+	};
+	const { default: register } = await import("../extensions/openrouter-tools/index.ts");
+	const commands: Record<string, { description: string; handler: (args: string, ctx: any) => Promise<void> }> = {};
+	register({
+		registerProvider: () => {},
+		registerCommand: (name: string, options: any) => {
+			commands[name] = options;
+		},
+		registerTool: () => {},
+		on: () => {},
+	} as any);
+	await commands.openrouter.handler("", ctx);
+	assert.deepEqual(offered[1], ["(global default)", "false", "true"]);
+});
