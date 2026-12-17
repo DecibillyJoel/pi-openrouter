@@ -818,3 +818,11 @@ export function syncLocalPresetPatterns(patterns: unknown, names: readonly strin
 	}
 	return [next, changed];
 }
+
+/** Return the model that a request must send. Local presets map to their target model id. */
+export function resolveRequestModel<T extends { id: string }>(model: T): T {
+	if (!model.id.startsWith(LOCAL_PRESET_PREFIX)) return model;
+	const requestModelId = (model as T & { requestModelId?: unknown }).requestModelId;
+	if (typeof requestModelId !== "string" || requestModelId.length === 0) return model;
+	return { ...model, id: requestModelId };
+}

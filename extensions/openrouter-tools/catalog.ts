@@ -15,6 +15,7 @@ import {
 	offlineModels,
 	parsePresetDetail,
 	parsePresetList,
+	resolveRequestModel,
 	synthesizeModels,
 	type PresetInfo,
 } from "./config.js";
@@ -178,14 +179,19 @@ export function createOpenRouterProvider(): Provider {
 		filterAllModels: base.filterAllModels
 			? (models, credential) => base.filterAllModels!(models as never, credential) as never
 			: undefined,
-		stream: (model, context, options) => base.stream(model as never, context, options as never),
-		streamSimple: (model, context, options) => base.streamSimple(model as never, context, options),
+		stream: (model, context, options) => base.stream(resolveRequestModel(model) as never, context, options as never),
+		streamSimple: (model, context, options) =>
+			base.streamSimple(resolveRequestModel(model) as never, context, options),
 		fetchDeferred: base.fetchDeferred
 			? (model, handle, options) => base.fetchDeferred!(model as never, handle, options as never)
 			: undefined,
 		cancelDeferred: base.cancelDeferred ? (model, handle, options) => base.cancelDeferred!(model as never, handle, options as never) : undefined,
-		generateImages: base.generateImages ? (model, context, options) => base.generateImages!(model as never, context, options) : undefined,
-		classify: base.classify ? (model, context, options) => base.classify!(model as never, context, options) : undefined,
+		generateImages: base.generateImages
+			? (model, context, options) => base.generateImages!(resolveRequestModel(model) as never, context, options)
+			: undefined,
+		classify: base.classify
+			? (model, context, options) => base.classify!(resolveRequestModel(model) as never, context, options)
+			: undefined,
 		async refreshModels(context) {
 			const config = await loadConfig();
 			let synthesized: ProviderModelConfig[];

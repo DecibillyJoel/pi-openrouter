@@ -18,6 +18,7 @@ import {
 	offlineModels,
 	parseRoutingFieldValue,
 	reapplyStoredModels,
+	resolveRequestModel,
 	resolveSuffix,
 	serviceTierFor,
 	routingFor,
@@ -507,4 +508,16 @@ test("syncLocalPresetPatterns adds and removes exact patterns", () => {
 	const [passthrough, count] = syncLocalPresetPatterns(undefined, ["keep"]);
 	assert.equal(passthrough, undefined);
 	assert.equal(count, 0);
+});
+
+test("resolveRequestModel rewrites local preset ids", () => {
+	const preset = { id: "@pi-preset/fast", name: "@pi-preset/fast", requestModelId: "vendor/model:nitro" };
+	const resolved = resolveRequestModel(preset) as Record<string, any>;
+	assert.equal(resolved.id, "vendor/model:nitro");
+	assert.equal(resolved.requestModelId, "vendor/model:nitro");
+	assert.notEqual(resolved, preset);
+	const plain = { id: "vendor/model", name: "Vendor" };
+	assert.equal(resolveRequestModel(plain), plain);
+	const broken = { id: "@pi-preset/fast", name: "@pi-preset/fast" };
+	assert.equal(resolveRequestModel(broken), broken);
 });
