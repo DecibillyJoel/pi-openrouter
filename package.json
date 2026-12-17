@@ -1,0 +1,35 @@
+{
+  "name": "pi-openrouter",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "OpenRouter provider wrapper for pi: per-model routing suffixes, service tiers, provider pins, presets, the /openrouter menu, and the openrouter_request tool.",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DecibillyJoel/pi-openrouter.git"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p ."
+  },
+  "keywords": [
+    "pi-extension",
+    "pi-package",
+    "openrouter",
+    "llm-router"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/openrouter-tools/index.ts"
+    ]
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.6.0",
+    "@earendil-works/pi-tui": "^1.6.0",
+    "typescript": "^6.0.3"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  }
+}

@@ -1,0 +1,150 @@
+# pi-openrouter
+
+An OpenRouter provider wrapper for the pi coding agent, with routing controls and a REST request tool.
+
+## What it does
+
+The package has one extension:
+
+| Part | Path | What it does |
+| --- | --- | --- |
+| OpenRouter tools | `extensions/openrouter-tools/index.ts` | Wraps the `openrouter` provider, adds the `/openrouter` command and registers the `openrouter_request` tool. |
+
+With this package you can:
+
+- Set an OpenRouter routing suffix or a service tier per model.
+- Pin one OpenRouter provider for a model.
+- Use the OpenRouter presets on your account as models.
+- Call any OpenRouter REST route from a tool.
+
+## Install
+
+```sh
+pi install git:github.com/DecibillyJoel/pi-openrouter
+```
+
+pi loads the entry point declared under the `pi` key in `package.json`: `extensions/openrouter-tools/index.ts`. To install by hand instead, copy or link this repository into the pi extension search path.
+
+## Use
+
+The extension adds one command and one tool:
+
+- `/openrouter` opens the menu for routing suffixes, service tiers and provider pins.
+- `openrouter_request` calls any route under `https://openrouter.ai/api/v1`.
+
+## Configuration
+
+The extension reads and writes the `openrouter` key in `~/.pi/agent/settings.json`.
+
+The default block:
+
+```json
+"openrouter": {
+  "defaultSuffix": "",
+  "modelSuffixes": {},
+  "serviceTier": "auto",
+  "modelServiceTiers": {},
+  "modelProviderPins": {},
+  "allowFallbacks": true
+}
+```
+
+## OpenRouter routing
+
+The extension wraps the built-in `openrouter` provider. It applies the `openrouter` settings to every OpenRouter chat model.
+
+| Key | Meaning |
+| --- | --- |
+| `defaultSuffix` | Suffix appended to every OpenRouter model id. Empty by default. |
+| `modelSuffixes` | Suffix for one model. |
+| `serviceTier` | Service tier for every OpenRouter request. One of `auto`, `default`, `flex`, `priority`, `ultrafast`. Default `auto`. |
+| `modelServiceTiers` | Service tier for one model. |
+| `modelProviderPins` | Provider to pin for one model. |
+| `allowFallbacks` | Lets OpenRouter use another provider when the pinned provider fails. Default `true`. |
+
+| Suffix | Meaning |
+| --- | --- |
+| `:nitro` | OpenRouter sorts the model providers by throughput. |
+| `:floor` | OpenRouter sorts the model providers by price. |
+| `:exacto` | OpenRouter prefers providers with strong tool-call quality. |
+| `:free` | Uses the free variant. The suffix applies only when the catalog lists the free variant. |
+| `:online` | The extension strips the suffix from a model id. |
+
+Per-model keys accept the full model id, the id without a suffix and the `openrouter/` form.
+
+A pin sets `compat.openRouterRouting` with the provider order and `allowFallbacks`. A tier other than `auto` sets `samplingParams.service_tier`. The `auto` tier removes the field.
+
+`/openrouter` opens a menu with these rows:
+
+- `Default suffix: <suffix>`
+- `Service tier: <tier>`
+- `Allow fallbacks: on|off`
+- `Per-model suffixes (<n>)`
+- `Per-model service tiers (<n>)`
+- `Per-model provider pins (<n>)`
+- `Refresh models`
+- `Done`
+
+Each change saves the settings and refreshes the OpenRouter catalog. Without a UI, the command prints a summary.
+
+On session start, the extension rewrites each `openrouter/<model>` entry in `enabledModels` to `openrouter/<model>{,:*}`. It skips `@preset/` ids and patterns with `{`.
+
+## OpenRouter catalog
+
+The extension refreshes the OpenRouter catalog through the provider wrapper. It fetches `GET /models/user` with your account key. That route lists the chat models your account can use.
+
+The answer fills the context window, the max tokens and the price per million tokens. A `401`, `403` or `404` answer falls back to the full catalog.
+
+Then the extension fetches `GET /presets` and `GET /presets/<slug>`. Each preset becomes a model with the id `@preset/<slug>`. When the source model is missing, the preset has 128 000 context, 8 192 max tokens and zero cost.
+
+The extension keeps a stored model that the live catalog lacks. Without a network, the extension applies the settings to the stored models. Non-chat models pass through unchanged.
+
+## OpenRouter request tool
+
+`openrouter_request` sends one request to `https://openrouter.ai/api/v1`.
+
+| Parameter | Meaning |
+| --- | --- |
+| `method` | `GET` or `POST`. |
+| `path` | The route after `/api/v1`. |
+| `body` | Optional JSON body. A `GET` request has no body. |
+
+The tool prints the answer as JSON. An empty answer prints `(empty response body)`. A failed answer prints the status code and the answer text. The tool does not retry.
+
+The key comes from the `openrouter` provider in pi's model registry. The timeout is 90 seconds.
+
+## Behaviour notes
+
+1. The extension anchors `enabledModels` on each session start. A saved menu change anchors it again.
+2. The `:free` suffix applies only when the catalog lists the free variant. The `:online` suffix leaves the model id.
+
+## Uninstall
+
+```sh
+pi uninstall git:github.com/DecibillyJoel/pi-openrouter
+```
+
+Then remove the `openrouter` key from `~/.pi/agent/settings.json` if you no longer want the settings.
+
+## Development
+
+No build step. The files are plain TypeScript sources that pi loads directly.
+
+Typecheck against the pi types that the dev dependencies install:
+
+```sh
+npm install
+npm run typecheck
+```
+
+Run the tests:
+
+```sh
+npm test
+```
+
+`npm install` fetches the pi packages that `tsconfig.json` needs to resolve the types.
+
+## License
+
+MIT.
