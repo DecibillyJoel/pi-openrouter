@@ -19,6 +19,8 @@ import {
 	BASE_URL,
 	DATA_COLLECTION_VALUES,
 	LOCAL_PRESET_PREFIX,
+	MAX_PRICE_KEYS,
+	PERCENTILE_KEYS,
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
 	ROUTING_FIELDS,
@@ -338,6 +340,145 @@ async function editChoiceField(
 	return { action: "set", value: parsed };
 }
 
+type NumericInput = { kind: "value"; value: number } | { kind: "blank" } | { kind: "cancel" } | { kind: "invalid" };
+
+async function readNumber(
+	ctx: ExtensionCommandContext,
+	title: string,
+	current: number | undefined,
+): Promise<NumericInput> {
+	const input = await ctx.ui.input(title, current === undefined ? "" : String(current));
+	if (input === undefined) return { kind: "cancel" };
+	const trimmed = input.trim();
+	if (trimmed === "") return { kind: "blank" };
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed) || parsed < 0) return { kind: "invalid" };
+	return { kind: "value", value: parsed };
+}
+
+function numberMap(value: RoutingValue | null | undefined, keys: readonly string[]): Record<string, number> | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	const source = value as Record<string, unknown>;
+	const result: Record<string, number> = {};
+	for (const key of keys) {
+		const amount = source[key];
+		if (typeof amount === "number") result[key] = amount;
+	}
+	return result;
+}
+
+async function editNumberMapField(
+	ctx: ExtensionCommandContext,
+	field: RoutingField,
+	keys: readonly string[],
+	initial: Record<string, number> | undefined,
+	allowNull: boolean,
+): Promise<FieldEditResult> {
+	const draft: Record<string, number> = { ...(initial ?? {}) };
+	while (true) {
+		const rows: ListRow[] = keys.map((key) => ({
+			value: key,
+			label: `${key}: ${draft[key] === undefined ? "(unset)" : String(draft[key])}`,
+		}));
+		rows.push({ value: "__map_unset__", label: "Unset field" });
+		if (allowNull) rows.push({ value: "__map_null__", label: "Removed (null)" });
+		rows.push({ value: "__map_back__", label: "Back" });
+		const choice = await searchableList(ctx, field, rows);
+		if (choice === undefined) return { action: "cancel" };
+		if (choice === "__map_back__") {
+			return Object.keys(draft).length > 0
+				? { action: "set", value: draft as unknown as RoutingValue }
+				: { action: "delete" };
+		}
+		if (choice === "__map_unset__") return { action: "delete" };
+		if (choice === "__map_null__") return { action: "set", value: null };
+		const result = await readNumber(ctx, choice, draft[choice]);
+		if (result.kind === "cancel") return { action: "cancel" };
+		if (result.kind === "blank") delete draft[choice];
+		else if (result.kind === "invalid") ctx.ui.notify(`${field}: invalid value`, "warning");
+		else draft[choice] = result.value;
+	}
+}
+
+async function editListField(
+	ctx: ExtensionCommandContext,
+	field: RoutingField,
+	current: string[] | undefined,
+	allowNull: boolean,
+): Promise<FieldEditResult> {
+	const draft = [...(current ?? [])];
+	while (true) {
+		const rows: ListRow[] = draft.map((item, index) => ({ value: `item:${index}`, label: item }));
+		rows.push({ value: "__list_add__", label: "Add…" });
+		rows.push({ value: "__list_remove__", label: "Remove…" });
+		rows.push({ value: "__list_unset__", label: "Unset field" });
+		if (allowNull) rows.push({ value: "__list_null__", label: "Removed (null)" });
+		rows.push({ value: "__list_back__", label: "Back" });
+		const choice = await searchableList(ctx, field, rows);
+		if (choice === undefined) return { action: "cancel" };
+		if (choice === "__list_back__") {
+			return draft.length > 0
+				? { action: "set", value: [...draft] }
+				: { action: "delete" };
+		}
+		if (choice === "__list_unset__") return { action: "delete" };
+		if (choice === "__list_null__") return { action: "set", value: null };
+		if (choice === "__list_add__") {
+			const input = await ctx.ui.input(`${field} item`, "");
+			if (input === undefined) return { action: "cancel" };
+			const value = input.trim();
+			if (!value) {
+				ctx.ui.notify(`${field}: invalid value`, "warning");
+				continue;
+			}
+			if (draft.includes(value)) {
+				ctx.ui.notify(`${field}: value already exists`, "warning");
+				continue;
+			}
+			draft.push(value);
+			continue;
+		}
+		if (choice === "__list_remove__") {
+			if (draft.length === 0) continue;
+			const picked = await ctx.ui.select(`Remove ${field} item`, draft);
+			if (picked === undefined) continue;
+			const index = draft.indexOf(picked);
+			if (index >= 0) draft.splice(index, 1);
+			continue;
+		}
+		const index = Number(choice.slice("item:".length));
+		if (Number.isInteger(index) && index >= 0 && index < draft.length) draft.splice(index, 1);
+	}
+}
+
+async function editLimitField(
+	ctx: ExtensionCommandContext,
+	field: "preferred_min_throughput" | "preferred_max_latency",
+	current: RoutingValue | null | undefined,
+	allowNull: boolean,
+): Promise<FieldEditResult> {
+	while (true) {
+		const options = ["Single value", "Percentiles", "Unset", ...(allowNull ? ["Removed (null)"] : [])];
+		const choice = await ctx.ui.select(field, options);
+		if (choice === undefined) return { action: "cancel" };
+		if (choice === "Unset") return { action: "delete" };
+		if (choice === "Removed (null)") return { action: "set", value: null };
+		if (choice === "Single value") {
+			const result = await readNumber(ctx, field, typeof current === "number" ? current : undefined);
+			if (result.kind === "cancel") return { action: "cancel" };
+			if (result.kind === "blank") return { action: "delete" };
+			if (result.kind === "invalid") {
+				ctx.ui.notify(`${field}: invalid value`, "warning");
+				continue;
+			}
+			return { action: "set", value: result.value };
+		}
+		return editNumberMapField(ctx, field, PERCENTILE_KEYS, numberMap(current, PERCENTILE_KEYS), allowNull);
+	}
+}
+
+const LIST_FIELDS = new Set<RoutingField>(["order", "only", "ignore", "quantizations"]);
+
 async function editRoutingField(
 	ctx: ExtensionCommandContext,
 	field: RoutingField,
@@ -347,18 +488,16 @@ async function editRoutingField(
 	if (BOOLEAN_FIELDS.has(field)) return editChoiceField(ctx, field, ["true", "false"], allowNull);
 	if (field === "data_collection") return editChoiceField(ctx, field, DATA_COLLECTION_VALUES, allowNull);
 	if (field === "sort") return editChoiceField(ctx, field, SORT_VALUES, allowNull);
-	const currentText = current === undefined || current === null ? "" : formatRoutingFieldValue(field, current);
-	const input = await ctx.ui.input(field, currentText);
-	if (input === undefined) return { action: "cancel" };
-	const trimmed = input.trim();
-	if (trimmed === "") return { action: "delete" };
-	if (trimmed === "null" && allowNull) return { action: "set", value: null };
-	const parsed = parseRoutingFieldValue(field, trimmed);
-	if (parsed === undefined) {
-		ctx.ui.notify(`${field}: invalid value`, "warning");
-		return { action: "cancel" };
+	if (field === "max_price") {
+		return editNumberMapField(ctx, field, MAX_PRICE_KEYS, numberMap(current, MAX_PRICE_KEYS), allowNull);
 	}
-	return { action: "set", value: parsed };
+	if (LIST_FIELDS.has(field)) {
+		return editListField(ctx, field, Array.isArray(current) ? current : undefined, allowNull);
+	}
+	if (field === "preferred_min_throughput" || field === "preferred_max_latency") {
+		return editLimitField(ctx, field, current, allowNull);
+	}
+	return { action: "cancel" };
 }
 
 /** Edit one routing object field by field. */

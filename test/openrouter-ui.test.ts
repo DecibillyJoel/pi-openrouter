@@ -79,9 +79,148 @@ test("editRouting keeps a boolean field when the select list is cancelled", asyn
 	assert.deepEqual(result, { allow_fallbacks: true });
 });
 
+test("editRouting edits max_price keys one at a time", async () => {
+	const selects = ["max_price: (unset)", "prompt: (unset)", "completion: (unset)", "Back", "Back"];
+	const ctx = makeUiCtx(selects, ["0.4", "1.5"]);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { max_price: { prompt: 0.4, completion: 1.5 } });
+});
+
+test("editRouting accepts zero and clears a max_price key with a blank input", async () => {
+	const selects = ["max_price: prompt=0.4", "prompt: 0.4", "completion: (unset)", "Back", "Back"];
+	const ctx = makeUiCtx(selects, ["", "0"]);
+	const result = await editRouting(ctx as any, "Routing", { max_price: { prompt: 0.4 } }, false);
+	assert.deepEqual(result, { max_price: { completion: 0 } });
+});
+
+test("editRouting warns on an invalid max_price number and stays in the sub-menu", async () => {
+	const notifications: Array<[string, string | undefined]> = [];
+	const ctx = makeUiCtx(["max_price: (unset)", "prompt: (unset)", "Back", "Back"], ["abc"], notifications);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, {});
+	assert.deepEqual(notifications, [["max_price: invalid value", "warning"]]);
+});
+
+test("editRouting discards a max_price draft on escape", async () => {
+	const ctx = makeUiCtx(["max_price: (unset)", "prompt: (unset)"], ["0.4"]);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, {});
+});
+
+test("editRouting offers Removed (null) for max_price when allowNull is true", async () => {
+	const offered: string[][] = [];
+	const ctx = makeUiCtx(["max_price: (unset)", "Removed (null)", "Back"], [], [], offered);
+	const result = await editRouting(ctx as any, "Routing", {}, true);
+	assert.deepEqual(result, { max_price: null });
+	assert.ok(offered[1].includes("Removed (null)"));
+});
+
+test("editRouting edits a list field and rejects a duplicate item", async () => {
+	const notifications: Array<[string, string | undefined]> = [];
+	const ctx = makeUiCtx(["only: (unset)", "Add…", "Add…", "Back", "Back"], ["modal", "modal"], notifications);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { only: ["modal"] });
+	assert.deepEqual(notifications, [["only: value already exists", "warning"]]);
+});
+
+test("editRouting rejects a blank list item", async () => {
+	const notifications: Array<[string, string | undefined]> = [];
+	const ctx = makeUiCtx(["only: (unset)", "Add…", "Back", "Back"], ["   "], notifications);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, {});
+	assert.deepEqual(notifications, [["only: invalid value", "warning"]]);
+});
+
+test("editRouting deletes a list item from the item row", async () => {
+	const ctx = makeUiCtx(["only: modal,reka", "modal", "Back", "Back"], []);
+	const result = await editRouting(ctx as any, "Routing", { only: ["modal", "reka"] }, false);
+	assert.deepEqual(result, { only: ["reka"] });
+});
+
+test("editRouting deletes a list item through Remove…", async () => {
+	const ctx = makeUiCtx(["only: modal,reka", "Remove…", "modal", "Back", "Back"], []);
+	const result = await editRouting(ctx as any, "Routing", { only: ["modal", "reka"] }, false);
+	assert.deepEqual(result, { only: ["reka"] });
+});
+
+test("editRouting keeps the list draft when the Remove… picker is cancelled", async () => {
+	const ctx = makeUiCtx(["only: modal", "Add…", "Remove…", undefined, "Back", "Back"], ["reka"]);
+	const result = await editRouting(ctx as any, "Routing", { only: ["modal"] }, false);
+	assert.deepEqual(result, { only: ["modal", "reka"] });
+});
+
+test("editRouting deletes a list field when the draft is empty", async () => {
+	const ctx = makeUiCtx(["only: modal", "modal", "Back", "Back"], []);
+	const result = await editRouting(ctx as any, "Routing", { only: ["modal"] }, false);
+	assert.deepEqual(result, {});
+});
+
+test("editRouting sets a single throughput value", async () => {
+	const ctx = makeUiCtx(["preferred_min_throughput: (unset)", "Single value", "Back"], ["120"]);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { preferred_min_throughput: 120 });
+});
+
+test("editRouting deletes a single limit value with a blank input", async () => {
+	const ctx = makeUiCtx(["preferred_max_latency: 0.5", "Single value", "Back"], [""]);
+	const result = await editRouting(ctx as any, "Routing", { preferred_max_latency: 0.5 }, false);
+	assert.deepEqual(result, {});
+});
+
+test("editRouting warns on an invalid limit and repeats the picker", async () => {
+	const notifications: Array<[string, string | undefined]> = [];
+	const ctx = makeUiCtx(
+		["preferred_min_throughput: (unset)", "Single value", "Single value", "Back"],
+		["hard", "50"],
+		notifications,
+	);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { preferred_min_throughput: 50 });
+	assert.deepEqual(notifications, [["preferred_min_throughput: invalid value", "warning"]]);
+});
+
+test("editRouting edits percentile limits through a sub-menu", async () => {
+	const selects = ["preferred_max_latency: (unset)", "Percentiles", "p50: (unset)", "p90: (unset)", "Back", "Back"];
+	const ctx = makeUiCtx(selects, ["0.5", "1.5"]);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { preferred_max_latency: { p50: 0.5, p90: 1.5 } });
+});
+
+test("editRouting unsets and removes a limit field", async () => {
+	let ctx = makeUiCtx(["preferred_min_throughput: 10", "Unset", "Back"], []);
+	assert.deepEqual(
+		await editRouting(ctx as any, "Routing", { preferred_min_throughput: 10 }, false),
+		{},
+	);
+	ctx = makeUiCtx(["preferred_min_throughput: 10", "Removed (null)", "Back"], []);
+	assert.deepEqual(
+		await editRouting(ctx as any, "Routing", { preferred_min_throughput: 10 }, true),
+		{ preferred_min_throughput: null },
+	);
+});
+
+test("global routing never offers Removed (null)", async () => {
+	const offered: string[][] = [];
+	const selects = [
+		"only: (unset)",
+		"Back",
+		"max_price: (unset)",
+		"Back",
+		"preferred_min_throughput: (unset)",
+		undefined,
+		"allow_fallbacks: (unset)",
+		undefined,
+		"Back",
+	];
+	const ctx = makeUiCtx(selects, [], [], offered);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, {});
+	for (const options of offered) assert.ok(!options.includes("Removed (null)"));
+});
+
 test("editRoutingMap Add keeps the existing entry fields", async () => {
-	const selects = ["Add…", "vendor/model", "max_price: (unset)", "Back", "Back"];
-	const inputs = ["prompt=0.3"];
+	const selects = ["Add…", "vendor/model", "max_price: (unset)", "prompt: (unset)", "Back", "Back", "Back"];
+	const inputs = ["0.3"];
 	const ctx = {
 		mode: "print",
 		ui: {
@@ -111,10 +250,13 @@ test("editLocalPreset edits suffix, tier, and routing rows", async () => {
 		"priority",
 		"Routing fields: (none)",
 		"max_price: (unset)",
+		"prompt: (unset)",
+		"completion: (unset)",
+		"Back",
 		"Back",
 		"Back",
 	];
-	const inputs = ["prompt=0.4,completion=1.5"];
+	const inputs = ["0.4", "1.5"];
 	const ctx = {
 		mode: "print",
 		ui: {

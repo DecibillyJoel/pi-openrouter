@@ -77,10 +77,12 @@ The extension wraps the built-in `openrouter` provider. It applies the `openrout
 | `allow_fallbacks`, `require_parameters`, `zdr`, `enforce_distillable_text` | `true` or `false` | `true` |
 | `data_collection` | `allow` or `deny` | `deny` |
 | `sort` | `price`, `throughput` or `latency` | `throughput` |
-| `order`, `only`, `ignore`, `quantizations` | Comma-separated list | `modal, fireworks/us` |
-| `max_price` | Price limits per million tokens in `key=value` pairs. Keys: `prompt`, `completion`, `image`, `audio`, `request`. | `prompt=0.38,completion=1.5` |
-| `preferred_min_throughput` | Tokens per second, or percentiles with `p50`, `p75`, `p90`, `p99` | `120` or `p50=100,p90=50` |
-| `preferred_max_latency` | Seconds, or percentiles with `p50`, `p75`, `p90`, `p99` | `0.5` or `p50=0.5,p90=1.5` |
+| `order`, `only`, `ignore`, `quantizations` | List of values. You add or remove one item at a time. | `modal, fireworks/us` |
+| `max_price` | Price limits per million tokens. One row for each key: `prompt`, `completion`, `image`, `audio`, `request`. | `prompt=0.38,completion=1.5` |
+| `preferred_min_throughput` | Tokens per second as one value, or percentiles `p50`, `p75`, `p90`, `p99`. | `120` or `p50=100,p90=50` |
+| `preferred_max_latency` | Seconds as one value, or percentiles `p50`, `p75`, `p90`, `p99`. | `0.5` or `p50=0.5,p90=1.5` |
+
+In the menu, each field opens an editor for its type. Boolean and enum fields show a select list. `max_price` shows one row for each price key. The list fields show the items with `Add…` and `Remove…`. `preferred_min_throughput` and `preferred_max_latency` offer a single value or percentiles.
 
 Per-model keys accept the full model id, the id without a suffix and the `openrouter/` form.
 
