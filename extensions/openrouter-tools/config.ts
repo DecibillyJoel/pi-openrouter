@@ -511,6 +511,8 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 	const routing = routingFor(config, configId);
 	if (Object.keys(routing).length) compat.openRouterRouting = routing;
 	else delete compat.openRouterRouting;
+	const strict = strictToolsFor(config, configId);
+	if (strict !== undefined) compat.supportsStrictMode = strict;
 	if (Object.keys(compat).length || source.compat !== undefined) next.compat = compat;
 	else delete next.compat;
 	const tier = serviceTierFor(config, configId);
@@ -678,6 +680,9 @@ function localPresetModel(
 	if (base.compat) base.compat = { ...base.compat };
 	if (base.samplingParams) base.samplingParams = { ...base.samplingParams };
 	clearAliasOverrides(base);
+	const strict = typeof preset.strictTools === "boolean" ? preset.strictTools : config.strictTools;
+	if (strict !== undefined) base.compat = { ...(base.compat ?? {}), supportsStrictMode: strict };
+	else if (base.compat) delete base.compat.supportsStrictMode;
 	const routing = localPresetRouting(config, preset);
 	if (Object.keys(routing).length > 0) base.compat = { ...(base.compat ?? {}), openRouterRouting: routing };
 	const tier = localPresetTier(config, preset);

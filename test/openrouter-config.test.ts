@@ -618,3 +618,35 @@ test("strictToolsFor resolves preset, model, and global values", () => {
 	assert.equal(strictToolsFor(config, "vendor/other"), true);
 	assert.equal(strictToolsFor(DEFAULT_CONFIG, "vendor/model"), undefined);
 });
+
+test("applyModelSettings writes strict mode from the global value", () => {
+	const model = { id: "vendor/model", compat: { supportsStrictMode: true } } as never;
+	const off = applyModelSettings(model, { ...DEFAULT_CONFIG, strictTools: false });
+	assert.equal((off.compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
+	const dflt = applyModelSettings(model, DEFAULT_CONFIG);
+	assert.equal((dflt.compat as { supportsStrictMode?: boolean }).supportsStrictMode, true);
+});
+
+test("a local preset strict value beats the model and global values", () => {
+	const config = {
+		...DEFAULT_CONFIG,
+		strictTools: true,
+		modelStrictTools: { "vendor/model": true },
+		localPresets: { p: { model: "vendor/model", strictTools: false } },
+	};
+	const models = synthesizeModels([{ id: "vendor/model", compat: { supportsStrictMode: true } } as never], [], config);
+	const preset = models.find((m) => m.id === "@pi-preset/p");
+	assert.equal((preset?.compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
+});
+
+test("a local preset ignores the target model strict value", () => {
+	const config = {
+		...DEFAULT_CONFIG,
+		strictTools: false,
+		modelStrictTools: { "vendor/model": true },
+		localPresets: { p: { model: "vendor/model" } },
+	};
+	const models = synthesizeModels([{ id: "vendor/model", compat: { supportsStrictMode: true } } as never], [], config);
+	const preset = models.find((m) => m.id === "@pi-preset/p");
+	assert.equal((preset?.compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
+});
