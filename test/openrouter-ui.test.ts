@@ -15,7 +15,7 @@ registerHooks({
 	},
 });
 
-const { editRoutingMap } = await import("../extensions/openrouter-tools/ui.ts");
+const { editLocalPreset, editLocalPresets, editRoutingMap } = await import("../extensions/openrouter-tools/ui.ts");
 
 test("editRoutingMap Add keeps the existing entry fields", async () => {
 	const selects = ["Add…", "vendor/model", "max_price: (unset)", "Back", "Back"];
@@ -39,4 +39,64 @@ test("editRoutingMap Add keeps the existing entry fields", async () => {
 		"openrouter/vendor/model": { sort: "throughput" },
 	});
 	assert.deepEqual(result["openrouter/vendor/model"], { sort: "throughput", max_price: { prompt: 0.3 } });
+});
+
+test("editLocalPreset edits suffix, tier, and routing rows", async () => {
+	const selects = [
+		"Suffix: (global default)",
+		":nitro",
+		"Service tier: (global default)",
+		"priority",
+		"Routing fields: (none)",
+		"max_price: (unset)",
+		"Back",
+		"Back",
+	];
+	const inputs = ["prompt=0.4,completion=1.5"];
+	const ctx = {
+		mode: "print",
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				const want = selects.shift();
+				assert.ok(want === undefined || options.includes(want), `missing option ${want} in ${options.join(", ")}`);
+				return want;
+			},
+			input: async () => inputs.shift(),
+			notify: () => {},
+		},
+		modelRegistry: { getModelsOfType: () => [{ id: "vendor/model" }] },
+	};
+	const result = await editLocalPreset(ctx as any, "Local presets", "fast", { model: "vendor/model" });
+	assert.deepEqual(result, {
+		model: "vendor/model",
+		suffix: ":nitro",
+		serviceTier: "priority",
+		routing: { max_price: { prompt: 0.4, completion: 1.5 } },
+	});
+});
+
+test("editLocalPresets adds and removes presets", async () => {
+	const selects = ["Add…", "vendor/model", "Back", "fast", "Remove", "Back"];
+	const inputs = ["fast"];
+	const ctx = {
+		mode: "print",
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				const want = selects.shift();
+				assert.ok(want === undefined || options.includes(want), `missing option ${want} in ${options.join(", ")}`);
+				return want;
+			},
+			input: async () => inputs.shift(),
+			notify: () => {},
+		},
+		modelRegistry: {
+			getModelsOfType: () => [
+				{ id: "vendor/model" },
+				{ id: "@preset/remote" },
+				{ id: "@pi-preset/other" },
+			],
+		},
+	};
+	const result = await editLocalPresets(ctx as any, "Local presets", {});
+	assert.deepEqual(result, {});
 });

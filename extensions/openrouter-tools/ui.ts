@@ -17,15 +17,22 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	BASE_URL,
+	LOCAL_PRESET_PREFIX,
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
 	ROUTING_FIELDS,
+	ROUTING_SUFFIXES,
+	SERVICE_TIERS,
 	formatRoutingFieldValue,
+	isValidPresetName,
+	normalizeSuffix,
 	parseRoutingFieldValue,
 	stripRoutingSuffixes,
+	type LocalPreset,
 	type ModelRoutingConfig,
 	type RoutingField,
 	type RoutingValue,
+	type ServiceTier,
 } from "./config.js";
 import { requestJson } from "./http.js";
 
@@ -170,7 +177,7 @@ export async function selectCanonicalModel(
 ): Promise<string | undefined> {
 	const ids = new Set<string>();
 	for (const model of ctx.modelRegistry.getModelsOfType("chat", PROVIDER)) {
-		if (model.id.startsWith("@preset/")) continue;
+		if (model.id.startsWith("@preset/") || model.id.startsWith(LOCAL_PRESET_PREFIX)) continue;
 		ids.add(stripRoutingSuffixes(model.id));
 	}
 	const rows: ListRow[] = [...ids].sort().map((id) => ({ value: id, label: id }));
@@ -389,5 +396,132 @@ export async function editRoutingMap(
 		const routing = await editRouting(ctx, title, map[choice] ?? {}, true);
 		if (Object.keys(routing).length === 0) delete map[choice];
 		else map[choice] = routing;
+	}
+}
+
+/** Return a one-line summary of a local preset. */
+export function describeLocalPreset(preset: LocalPreset): string {
+	const parts = [preset.model];
+	if (preset.suffix) parts.push(`suffix=${preset.suffix}`);
+	if (preset.serviceTier) parts.push(`tier=${preset.serviceTier}`);
+	const routing = describeRoutingEntry(preset.routing ?? {});
+	if (routing !== "(none)") parts.push(routing);
+	return parts.join(", ");
+}
+
+function presetSuffixRows(): ListRow[] {
+	return [
+		{ value: "", label: "(global default)" },
+		...ROUTING_SUFFIXES.map((value) => ({ value, label: value })),
+		{ value: ":free", label: ":free" },
+	];
+}
+
+function presetTierRows(): ListRow[] {
+	return [
+		{ value: "", label: "(global default)" },
+		...SERVICE_TIERS.map((tier) => ({ value: tier, label: tier })),
+	];
+}
+
+/** Edit one local preset. Return undefined when the user cancels. */
+export async function editLocalPreset(
+	ctx: ExtensionCommandContext,
+	title: string,
+	name: string,
+	preset: LocalPreset,
+): Promise<LocalPreset | undefined> {
+	const current: LocalPreset = { ...preset };
+	const backValue = "__preset_done__";
+	while (true) {
+		const rows: ListRow[] = [
+			{ value: "model", label: `Model: ${current.model}` },
+			{ value: "suffix", label: `Suffix: ${current.suffix ?? "(global default)"}` },
+			{ value: "tier", label: `Service tier: ${current.serviceTier ?? "(global default)"}` },
+			{ value: "routing", label: `Routing fields: ${describeRoutingEntry(current.routing ?? {})}` },
+			{ value: backValue, label: "Back", detail: "close this preset" },
+		];
+		const choice = await searchableList(ctx, `${title}: ${name}`, rows);
+		if (choice === undefined) return undefined;
+		if (choice === backValue) return current;
+		if (choice === "model") {
+			const next = await selectCanonicalModel(ctx, "Select target model");
+			if (next) current.model = next;
+			continue;
+		}
+		if (choice === "suffix") {
+			const picked = await searchableList(ctx, "Suffix", presetSuffixRows());
+			if (picked === undefined) continue;
+			if (picked === "") delete current.suffix;
+			else {
+				const suffix = normalizeSuffix(picked);
+				if (suffix) current.suffix = suffix;
+			}
+			continue;
+		}
+		if (choice === "tier") {
+			const picked = await searchableList(ctx, "Service tier", presetTierRows());
+			if (picked === undefined) continue;
+			if (picked === "") delete current.serviceTier;
+			else current.serviceTier = picked as ServiceTier;
+			continue;
+		}
+		if (choice === "routing") {
+			const edited = await editRouting(ctx, `Routing fields: ${name}`, current.routing ?? {}, true);
+			if (Object.keys(edited).length > 0) current.routing = edited;
+			else delete current.routing;
+			continue;
+		}
+	}
+}
+
+/** Add, edit, or remove local presets. */
+export async function editLocalPresets(
+	ctx: ExtensionCommandContext,
+	title: string,
+	entries: Record<string, LocalPreset>,
+): Promise<Record<string, LocalPreset>> {
+	const map: Record<string, LocalPreset> = { ...entries };
+	const addValue = "__preset_add__";
+	const backValue = "__preset_done__";
+	while (true) {
+		const rows: ListRow[] = [
+			...Object.entries(map).map(([name, preset]) => ({
+				value: name,
+				label: name,
+				detail: describeLocalPreset(preset),
+			})),
+			{ value: addValue, label: "Add…", detail: "create a new local preset" },
+			{ value: backValue, label: "Back", detail: "close this list" },
+		];
+		const choice = await searchableList(ctx, title, rows);
+		if (choice === undefined || choice === backValue) return map;
+		if (choice === addValue) {
+			const entered = await ctx.ui.input("Preset name");
+			if (entered === undefined) continue;
+			const name = entered.trim();
+			if (!isValidPresetName(name)) {
+				ctx.ui.notify("A preset name must be non-empty and must not contain whitespace or a slash.", "warning");
+				continue;
+			}
+			if (map[name]) {
+				ctx.ui.notify(`Preset ${name} already exists.`, "warning");
+				continue;
+			}
+			const modelId = await selectCanonicalModel(ctx, "Select target model");
+			if (!modelId) continue;
+			const edited = await editLocalPreset(ctx, title, name, { model: modelId });
+			if (!edited) continue;
+			map[name] = edited;
+			continue;
+		}
+		const action = await ctx.ui.select(choice, ["Edit", "Remove", "Back"]);
+		if (action === undefined || action === "Back") continue;
+		if (action === "Remove") {
+			delete map[choice];
+			continue;
+		}
+		const edited = await editLocalPreset(ctx, title, choice, map[choice]);
+		if (edited) map[choice] = edited;
 	}
 }

@@ -17,6 +17,7 @@ import {
 	anchorEnabledModels,
 	loadConfig,
 	normalizeConfig,
+	normalizeLocalPresets,
 	normalizeRouting,
 	normalizeSuffix,
 	saveConfig,
@@ -24,7 +25,15 @@ import {
 	type ServiceTier,
 } from "./config.js";
 import { requestJson } from "./http.js";
-import { editRouting, editRoutingMap, editStringMap, searchableList, valueRows, type ListRow } from "./ui.js";
+import {
+	editLocalPresets,
+	editRouting,
+	editRoutingMap,
+	editStringMap,
+	searchableList,
+	valueRows,
+	type ListRow,
+} from "./ui.js";
 
 const DESCRIPTION =
 	"Call an OpenRouter REST route with the stored API key. " +
@@ -81,7 +90,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("openrouter", {
-		description: "Configure OpenRouter suffixes, service tiers, and provider routing",
+		description: "Configure OpenRouter suffixes, service tiers, provider routing, and local presets",
 		handler: async (_args, ctx) => {
 			try {
 				await runOpenRouterCommand(ctx);
@@ -117,6 +126,7 @@ function summaryText(config: OpenRouterConfig): string {
 		`Per-model suffixes: ${countOf(config.modelSuffixes)}`,
 		`Per-model service tiers: ${countOf(config.modelServiceTiers)}`,
 		`Per-model routing: ${countOf(config.modelRouting)}`,
+		`Local presets: ${countOf(config.localPresets)}`,
 	].join("\n");
 }
 
@@ -149,6 +159,7 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			{ value: "model-suffixes", label: `Per-model suffixes (${countOf(config.modelSuffixes)})` },
 			{ value: "model-tiers", label: `Per-model service tiers (${countOf(config.modelServiceTiers)})` },
 			{ value: "model-routing", label: `Per-model routing (${countOf(config.modelRouting)})` },
+			{ value: "local-presets", label: `Local presets (${countOf(config.localPresets)})` },
 			{ value: "refresh", label: "Refresh models" },
 			{ value: "done", label: "Done" },
 		];
@@ -202,6 +213,14 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 		if (choice === "model-routing") {
 			const next = await editRoutingMap(ctx, "Per-model routing", config.modelRouting);
 			config = { ...config, modelRouting: next };
+			await saveConfig(config);
+			await refreshModels(ctx);
+			continue;
+		}
+		if (choice === "local-presets") {
+			const next = await editLocalPresets(ctx, "Local presets", config.localPresets);
+			if (JSON.stringify(next) === JSON.stringify(config.localPresets)) continue;
+			config = { ...config, localPresets: normalizeLocalPresets(next) };
 			await saveConfig(config);
 			await refreshModels(ctx);
 			continue;
