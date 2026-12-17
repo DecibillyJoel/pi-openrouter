@@ -100,3 +100,75 @@ test("editLocalPresets adds and removes presets", async () => {
 	const result = await editLocalPresets(ctx as any, "Local presets", {});
 	assert.deepEqual(result, {});
 });
+
+test("editLocalPresets adds a preset", async () => {
+	const selects = ["Add…", "vendor/model", "Back", "Back"];
+	const inputs = ["fast"];
+	const ctx = {
+		mode: "print",
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				const want = selects.shift();
+				assert.ok(want === undefined || options.includes(want), `missing option ${want} in ${options.join(", ")}`);
+				return want;
+			},
+			input: async () => inputs.shift(),
+			notify: () => {},
+		},
+		modelRegistry: { getModelsOfType: () => [{ id: "vendor/model" }] },
+	};
+	const result = await editLocalPresets(ctx as any, "Local presets", {});
+	assert.deepEqual(result, { fast: { model: "vendor/model" } });
+});
+
+test("editLocalPresets rejects an invalid preset name", async () => {
+	const selects = ["Add…", "Back"];
+	const inputs = ["bad name"];
+	const notifications: Array<[string, string | undefined]> = [];
+	const ctx = {
+		mode: "print",
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				const want = selects.shift();
+				assert.ok(want === undefined || options.includes(want), `missing option ${want} in ${options.join(", ")}`);
+				return want;
+			},
+			input: async () => inputs.shift(),
+			notify: (message: string, level?: string) => {
+				notifications.push([message, level]);
+			},
+		},
+		modelRegistry: { getModelsOfType: () => [{ id: "vendor/model" }] },
+	};
+	const result = await editLocalPresets(ctx as any, "Local presets", {});
+	assert.deepEqual(result, {});
+	assert.deepEqual(notifications, [
+		["A preset name must be non-empty and must not contain whitespace or a slash.", "warning"],
+	]);
+});
+
+test("editLocalPresets rejects a duplicate preset name", async () => {
+	const selects = ["Add…", "Back"];
+	const inputs = ["fast"];
+	const notifications: Array<[string, string | undefined]> = [];
+	const ctx = {
+		mode: "print",
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				const want = selects.shift();
+				assert.ok(want === undefined || options.includes(want), `missing option ${want} in ${options.join(", ")}`);
+				return want;
+			},
+			input: async () => inputs.shift(),
+			notify: (message: string, level?: string) => {
+				notifications.push([message, level]);
+			},
+		},
+		modelRegistry: { getModelsOfType: () => [{ id: "vendor/model" }] },
+	};
+	const result = await editLocalPresets(ctx as any, "Local presets", {
+		fast: { model: "vendor/model" },
+	});
+	assert.deepEqual(result, { fast: { model: "vendor/model" } });
+	assert.deepEqual(notifications, [["Preset fast already exists.", "warning"]]);
+});
