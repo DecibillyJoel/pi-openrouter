@@ -9,6 +9,7 @@ import {
 	normalizeModelRouting,
 	normalizeRouting,
 	normalizeSuffix,
+	offlineModels,
 	parseRoutingFieldValue,
 	reapplyStoredModels,
 	resolveSuffix,
@@ -299,4 +300,24 @@ test("reapplyStoredModels applies routing to preset models", () => {
 	assert.deepEqual((models[0] as never as { compat: { openRouterRouting: unknown } }).compat.openRouterRouting, {
 		sort: "throughput",
 	});
+});
+
+test("offlineModels applies routing to stored preset models", () => {
+	const config = normalizeConfig({ routing: { sort: "throughput" } });
+	const stored = [
+		{ id: "vendor/model", name: "Model", compat: {}, samplingParams: { service_tier: "priority" } },
+		{
+			id: "@preset/fast",
+			name: "Fast",
+			compat: { openRouterRouting: { order: ["old"] } },
+			samplingParams: { service_tier: "priority" },
+		},
+		{ id: "@preset/old", name: "Old" },
+	] as any;
+	const models = offlineModels(stored, [{ slug: "fast", name: "Fast", modelId: "vendor/model" }], config);
+	const fast = models.find((model) => model.id === "@preset/fast") as any;
+	assert.deepEqual(fast.compat.openRouterRouting, { sort: "throughput" });
+	assert.equal(fast.samplingParams, undefined);
+	const old = models.find((model) => model.id === "@preset/old") as any;
+	assert.deepEqual(old.compat.openRouterRouting, { sort: "throughput" });
 });

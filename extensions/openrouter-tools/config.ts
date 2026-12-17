@@ -577,6 +577,24 @@ export function reapplyStoredModels(models: readonly ProviderModelConfig[], conf
 	});
 }
 
+/** Build the offline model list from stored models and the last preset list. */
+export function offlineModels(stored: readonly ProviderModelConfig[], presets: readonly PresetInfo[], config: OpenRouterConfig): ProviderModelConfig[] {
+	const presetModels = stored.filter((model) => model.id.startsWith("@preset/"));
+	const storedChat = stored.filter((model) => {
+		if (model.id.startsWith("@preset/")) return false;
+		const type = (model as { type?: string }).type;
+		return !type || type === "chat";
+	});
+	const reapplied = reapplyStoredModels(storedChat, config);
+	const generated = synthesizeModels(reapplied, presets, config);
+	const storedPresetById = new Map(reapplyStoredModels(presetModels, config).map((model) => [model.id, model]));
+	const synthesized = generated.map((model) => storedPresetById.get(model.id) ?? model);
+	for (const presetModel of storedPresetById.values()) {
+		if (!synthesized.some((model) => model.id === presetModel.id)) synthesized.push(presetModel);
+	}
+	return synthesized;
+}
+
 const SETTINGS_PATH = join(homedir(), ".pi", "agent", "settings.json");
 
 async function readSettings(): Promise<Record<string, unknown>> {

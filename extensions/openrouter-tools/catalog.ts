@@ -12,9 +12,9 @@ import {
 	REQUEST_TIMEOUT_MS,
 	loadConfig,
 	mergeStoredChatModels,
+	offlineModels,
 	parsePresetDetail,
 	parsePresetList,
-	reapplyStoredModels,
 	synthesizeModels,
 	type PresetInfo,
 } from "./config.js";
@@ -215,18 +215,7 @@ export function createOpenRouterProvider(): Provider {
 						name: model.name,
 					}));
 				}
-				const storedChat = stored.filter((model) => {
-					if (model.id.startsWith("@preset/")) return false;
-					const type = (model as { type?: string }).type;
-					return !type || type === "chat";
-				});
-				const reapplied = reapplyStoredModels(storedChat, config);
-				const generated = synthesizeModels(reapplied, lastPresets ?? [], config);
-				const storedPresetById = new Map(presetModels.map((model) => [model.id, model]));
-				synthesized = generated.map((model) => storedPresetById.get(model.id) ?? model);
-				for (const presetModel of presetModels) {
-					if (!synthesized.some((model) => model.id === presetModel.id)) synthesized.push(presetModel);
-				}
+				synthesized = offlineModels(stored, lastPresets ?? [], config);
 			}
 
 			const chat = synthesized.map((model) => {

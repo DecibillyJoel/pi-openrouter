@@ -375,7 +375,7 @@ export async function editRoutingMap(
 			const modelId = await selectCanonicalModel(ctx, "Select OpenRouter model");
 			if (!modelId) continue;
 			const key = modelId.startsWith(`${PROVIDER}/`) ? modelId : `${PROVIDER}/${modelId}`;
-			const routing = await editRouting(ctx, title, {}, true);
+			const routing = await editRouting(ctx, title, map[key] ?? {}, true);
 			if (Object.keys(routing).length === 0) continue;
 			map[key] = routing;
 			continue;
