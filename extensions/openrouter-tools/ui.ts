@@ -17,12 +17,14 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	BASE_URL,
+	DATA_COLLECTION_VALUES,
 	LOCAL_PRESET_PREFIX,
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
 	ROUTING_FIELDS,
 	ROUTING_SUFFIXES,
 	SERVICE_TIERS,
+	SORT_VALUES,
 	formatRoutingFieldValue,
 	isValidPresetName,
 	normalizeSuffix,
@@ -308,6 +310,57 @@ export function describeRoutingEntry(entry: ModelRoutingConfig): string {
 	return parts.length > 0 ? parts.join(", ") : "(none)";
 }
 
+type FieldEditResult = { action: "set"; value: RoutingValue | null } | { action: "delete" } | { action: "cancel" };
+
+const BOOLEAN_FIELDS = new Set<RoutingField>([
+	"allow_fallbacks",
+	"require_parameters",
+	"zdr",
+	"enforce_distillable_text",
+]);
+
+async function editChoiceField(
+	ctx: ExtensionCommandContext,
+	field: RoutingField,
+	values: readonly string[],
+	allowNull: boolean,
+): Promise<FieldEditResult> {
+	const options = [...values, "Unset", ...(allowNull ? ["Removed (null)"] : [])];
+	const choice = await ctx.ui.select(field, options);
+	if (choice === undefined) return { action: "cancel" };
+	if (choice === "Unset") return { action: "delete" };
+	if (choice === "Removed (null)") return { action: "set", value: null };
+	const parsed = parseRoutingFieldValue(field, choice);
+	if (parsed === undefined) {
+		ctx.ui.notify(`${field}: invalid value`, "warning");
+		return { action: "cancel" };
+	}
+	return { action: "set", value: parsed };
+}
+
+async function editRoutingField(
+	ctx: ExtensionCommandContext,
+	field: RoutingField,
+	current: RoutingValue | null | undefined,
+	allowNull: boolean,
+): Promise<FieldEditResult> {
+	if (BOOLEAN_FIELDS.has(field)) return editChoiceField(ctx, field, ["true", "false"], allowNull);
+	if (field === "data_collection") return editChoiceField(ctx, field, DATA_COLLECTION_VALUES, allowNull);
+	if (field === "sort") return editChoiceField(ctx, field, SORT_VALUES, allowNull);
+	const currentText = current === undefined || current === null ? "" : formatRoutingFieldValue(field, current);
+	const input = await ctx.ui.input(field, currentText);
+	if (input === undefined) return { action: "cancel" };
+	const trimmed = input.trim();
+	if (trimmed === "") return { action: "delete" };
+	if (trimmed === "null" && allowNull) return { action: "set", value: null };
+	const parsed = parseRoutingFieldValue(field, trimmed);
+	if (parsed === undefined) {
+		ctx.ui.notify(`${field}: invalid value`, "warning");
+		return { action: "cancel" };
+	}
+	return { action: "set", value: parsed };
+}
+
 /** Edit one routing object field by field. */
 export async function editRouting(
 	ctx: ExtensionCommandContext,
@@ -334,26 +387,10 @@ export async function editRouting(
 		const choice = await searchableList(ctx, title, rows);
 		if (choice === undefined || choice === backValue) return next as ModelRoutingConfig;
 		const field = choice as RoutingField;
-		const current = next[field];
-		const currentText =
-			current === undefined || current === null ? "" : formatRoutingFieldValue(field, current);
-		const input = await ctx.ui.input(field, currentText);
-		if (input === undefined) continue;
-		const trimmed = input.trim();
-		if (trimmed === "") {
-			delete next[field];
-			continue;
-		}
-		if (trimmed === "null" && allowNull) {
-			next[field] = null;
-			continue;
-		}
-		const parsed = parseRoutingFieldValue(field, trimmed);
-		if (parsed === undefined) {
-			ctx.ui.notify(`${field}: invalid value`, "warning");
-			continue;
-		}
-		next[field] = parsed;
+		const result = await editRoutingField(ctx, field, next[field], allowNull);
+		if (result.action === "cancel") continue;
+		if (result.action === "delete") delete next[field];
+		else next[field] = result.value;
 	}
 }
 

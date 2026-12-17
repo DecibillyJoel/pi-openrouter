@@ -15,7 +15,69 @@ registerHooks({
 	},
 });
 
-const { editLocalPreset, editLocalPresets, editRoutingMap } = await import("../extensions/openrouter-tools/ui.ts");
+const { editLocalPreset, editLocalPresets, editRouting, editRoutingMap } = await import(
+	"../extensions/openrouter-tools/ui.ts"
+);
+
+function makeUiCtx(
+	selects: Array<string | undefined>,
+	inputs: Array<string | undefined>,
+	notifications: Array<[string, string | undefined]> = [],
+	offered: string[][] = [],
+) {
+	return {
+		mode: "print",
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				offered.push(options);
+				const want = selects.shift();
+				assert.ok(want === undefined || options.includes(want), `missing option ${want} in ${options.join(", ")}`);
+				return want;
+			},
+			input: async () => inputs.shift(),
+			notify: (message: string, level?: string) => {
+				notifications.push([message, level]);
+			},
+		},
+		modelRegistry: { getModelsOfType: () => [{ id: "vendor/model" }] },
+	};
+}
+
+test("editRouting sets a boolean field from a select list", async () => {
+	const offered: string[][] = [];
+	const ctx = makeUiCtx(["allow_fallbacks: (unset)", "true", "Back"], [], [], offered);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { allow_fallbacks: true });
+	assert.deepEqual(offered[1], ["true", "false", "Unset"]);
+});
+
+test("editRouting deletes a boolean field with Unset", async () => {
+	const ctx = makeUiCtx(["allow_fallbacks: true", "Unset", "Back"], []);
+	const result = await editRouting(ctx as any, "Routing", { allow_fallbacks: true }, false);
+	assert.deepEqual(result, {});
+});
+
+test("editRouting offers Removed (null) for a boolean field when allowNull is true", async () => {
+	const offered: string[][] = [];
+	const ctx = makeUiCtx(["allow_fallbacks: true", "Removed (null)", "Back"], [], [], offered);
+	const result = await editRouting(ctx as any, "Routing", { allow_fallbacks: true }, true);
+	assert.deepEqual(result, { allow_fallbacks: null });
+	assert.deepEqual(offered[1], ["true", "false", "Unset", "Removed (null)"]);
+});
+
+test("editRouting sets an enum field from a select list", async () => {
+	const offered: string[][] = [];
+	const ctx = makeUiCtx(["data_collection: (unset)", "deny", "Back"], [], [], offered);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { data_collection: "deny" });
+	assert.deepEqual(offered[1], ["allow", "deny", "Unset"]);
+});
+
+test("editRouting keeps a boolean field when the select list is cancelled", async () => {
+	const ctx = makeUiCtx(["allow_fallbacks: true"], []);
+	const result = await editRouting(ctx as any, "Routing", { allow_fallbacks: true }, false);
+	assert.deepEqual(result, { allow_fallbacks: true });
+});
 
 test("editRoutingMap Add keeps the existing entry fields", async () => {
 	const selects = ["Add…", "vendor/model", "max_price: (unset)", "Back", "Back"];
