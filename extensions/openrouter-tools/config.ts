@@ -33,6 +33,8 @@ export interface OpenRouterConfig {
 	modelSuffixes: Record<string, string>;
 	serviceTier: ServiceTier;
 	modelServiceTiers: Record<string, ServiceTier>;
+	strictTools?: boolean;
+	modelStrictTools: Record<string, boolean>;
 	routing: RoutingConfig;
 	modelRouting: Record<string, ModelRoutingConfig>;
 	localPresets: Record<string, LocalPreset>;
@@ -44,6 +46,7 @@ export const DEFAULT_CONFIG: OpenRouterConfig = {
 	modelSuffixes: {},
 	serviceTier: "auto",
 	modelServiceTiers: {},
+	modelStrictTools: {},
 	routing: {},
 	modelRouting: {},
 	localPresets: {},
@@ -127,6 +130,7 @@ export interface LocalPreset {
 	model: string;
 	suffix?: string;
 	serviceTier?: ServiceTier;
+	strictTools?: boolean;
 	routing?: ModelRoutingConfig;
 }
 
@@ -239,6 +243,17 @@ export function normalizeModelRouting(raw: unknown): Record<string, ModelRouting
 	return result;
 }
 
+/** Keep per-model strict tool values. A non-boolean value is dropped. */
+function normalizeModelStrictTools(raw: unknown): Record<string, boolean> {
+	const result: Record<string, boolean> = {};
+	if (!isRecord(raw)) return result;
+	for (const [key, value] of Object.entries(raw)) {
+		if (typeof value !== "boolean") continue;
+		result[key] = value;
+	}
+	return result;
+}
+
 /** Return true when a local preset name is valid. */
 export function isValidPresetName(value: string): boolean {
 	return value.length > 0 && !/[\s/]/.test(value);
@@ -262,6 +277,7 @@ export function normalizeLocalPresets(raw: unknown): Record<string, LocalPreset>
 		if (typeof value.serviceTier === "string" && SERVICE_TIERS.includes(value.serviceTier as ServiceTier)) {
 			preset.serviceTier = value.serviceTier as ServiceTier;
 		}
+		if (typeof value.strictTools === "boolean") preset.strictTools = value.strictTools;
 		const routing = normalizeRoutingEntry(value.routing);
 		if (routing) preset.routing = routing;
 		result[name] = preset;
@@ -400,15 +416,18 @@ export function normalizeConfig(raw: unknown): OpenRouterConfig {
 			modelRouting[key] = entry;
 		}
 	}
-	return {
+	const config: OpenRouterConfig = {
 		defaultSuffix: typeof source.defaultSuffix === "string" ? normalizeSuffix(source.defaultSuffix) : "",
 		modelSuffixes,
 		serviceTier: normalizeTier(source.serviceTier),
 		modelServiceTiers,
 		routing,
 		modelRouting,
+		modelStrictTools: normalizeModelStrictTools(source.modelStrictTools),
 		localPresets: normalizeLocalPresets(source.localPresets),
 	};
+	if (typeof source.strictTools === "boolean") config.strictTools = source.strictTools;
+	return config;
 }
 
 function configKeyVariants(canonicalId: string): string[] {
@@ -433,6 +452,14 @@ export function suffixFor(config: OpenRouterConfig, canonicalId: string): string
 /** Return the configured service tier for one canonical model id. */
 export function serviceTierFor(config: OpenRouterConfig, canonicalId: string): ServiceTier {
 	return lookupValue(config.modelServiceTiers, canonicalId) ?? config.serviceTier;
+}
+
+/** Return the strict tool setting. An absent value leaves the catalog value unchanged. */
+export function strictToolsFor(config: OpenRouterConfig, modelId: string, override?: boolean): boolean | undefined {
+	if (typeof override === "boolean") return override;
+	const found = lookupValue(config.modelStrictTools, modelId);
+	if (typeof found === "boolean") return found;
+	return typeof config.strictTools === "boolean" ? config.strictTools : undefined;
 }
 
 /** Merge the global routing defaults with one model's overrides. */

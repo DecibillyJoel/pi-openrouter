@@ -23,6 +23,7 @@ import {
 	serviceTierFor,
 	routingFor,
 	stripRoutingSuffixes,
+	strictToolsFor,
 	suffixFor,
 	syncLocalPresetPatterns,
 	synthesizeModels,
@@ -78,6 +79,7 @@ test("normalizeConfig migrates allowFallbacks and modelProviderPins", () => {
 		"localPresets",
 		"modelRouting",
 		"modelServiceTiers",
+		"modelStrictTools",
 		"modelSuffixes",
 		"routing",
 		"serviceTier",
@@ -590,4 +592,29 @@ test("resolveRequestModel rewrites local preset ids", () => {
 	assert.equal(resolveRequestModel(plain), plain);
 	const broken = { id: "@pi-preset/fast", name: "@pi-preset/fast" };
 	assert.equal(resolveRequestModel(broken), broken);
+});
+
+test("normalizeConfig keeps strict tool values at all three levels", () => {
+	const config = normalizeConfig({
+		strictTools: false,
+		modelStrictTools: { "vendor/model": true, bad: "no" },
+		localPresets: { fast: { model: "vendor/model", strictTools: false } },
+	});
+	assert.equal(config.strictTools, false);
+	assert.deepEqual(config.modelStrictTools, { "vendor/model": true });
+	assert.equal(config.localPresets.fast.strictTools, false);
+});
+
+test("normalizeConfig ignores a non-boolean global strict tool value", () => {
+	const config = normalizeConfig({ strictTools: "no" });
+	assert.equal(config.strictTools, undefined);
+	assert.deepEqual(config.modelStrictTools, {});
+});
+
+test("strictToolsFor resolves preset, model, and global values", () => {
+	const config = { ...DEFAULT_CONFIG, strictTools: true, modelStrictTools: { "vendor/model": false } };
+	assert.equal(strictToolsFor(config, "vendor/model"), false);
+	assert.equal(strictToolsFor(config, "vendor/model", true), true);
+	assert.equal(strictToolsFor(config, "vendor/other"), true);
+	assert.equal(strictToolsFor(DEFAULT_CONFIG, "vendor/model"), undefined);
 });
