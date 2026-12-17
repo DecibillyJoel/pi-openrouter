@@ -253,7 +253,7 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 		}
 		if (choice === "model-strict-tools") {
 			const edited = await editStringMap(ctx, "Per-model strict tools", booleanMapToText(config.modelStrictTools), () =>
-				strictRows().filter((row) => row.value !== ""),
+				strictRows(),
 			);
 			if (JSON.stringify(edited) === JSON.stringify(booleanMapToText(config.modelStrictTools))) continue;
 			config = { ...config, modelStrictTools: textMapToBoolean(edited) };
