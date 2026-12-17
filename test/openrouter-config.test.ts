@@ -510,6 +510,76 @@ test("syncLocalPresetPatterns adds and removes exact patterns", () => {
 	assert.equal(count, 0);
 });
 
+test("normalizeLocalPresets keeps explicit auto tier and drops empty or invalid tiers", () => {
+	const presets = normalizeLocalPresets({
+		forced: { model: "vendor/model", serviceTier: "auto" },
+		empty: { model: "vendor/model", serviceTier: "" },
+		invalid: { model: "vendor/model", serviceTier: "turbo" },
+	});
+	assert.deepEqual(presets, {
+		forced: { model: "vendor/model", serviceTier: "auto" },
+		empty: { model: "vendor/model" },
+		invalid: { model: "vendor/model" },
+	});
+	const config = normalizeConfig({
+		serviceTier: "priority",
+		localPresets: { forced: { model: "vendor/model", serviceTier: "auto" } },
+	});
+	assert.equal(localPresetTier(config, config.localPresets.forced), "auto");
+	const catalog = [
+		{
+			id: "vendor/model",
+			name: "Vendor Model",
+			compat: { openRouterRouting: { order: ["old"] } },
+			samplingParams: { service_tier: "flex" },
+		},
+	];
+	const models = synthesizeModels(catalog as never, [], config);
+	const forced = models.find((model) => model.id === "@pi-preset/forced") as Record<string, any>;
+	assert.equal(forced.samplingParams?.service_tier, undefined);
+});
+
+test("synthesizeModels leaves the source catalog unchanged", () => {
+	const catalog = [
+		{
+			id: "vendor/model",
+			name: "Vendor Model",
+			compat: { thinkingFormat: "openrouter", openRouterRouting: { order: ["old"] } },
+			samplingParams: { service_tier: "flex", top_p: 0.9 },
+		},
+	];
+	const config = normalizeConfig({
+		routing: { sort: "price" },
+		serviceTier: "priority",
+		localPresets: {
+			fast: {
+				model: "vendor/model",
+				suffix: ":nitro",
+				serviceTier: "auto",
+				routing: { sort: "throughput" },
+			},
+		},
+	});
+	synthesizeModels(catalog as never, [], config);
+	assert.deepEqual(catalog[0].compat, {
+		thinkingFormat: "openrouter",
+		openRouterRouting: { order: ["old"] },
+	});
+	assert.deepEqual(catalog[0].samplingParams, { service_tier: "flex", top_p: 0.9 });
+});
+
+test("syncLocalPresetPatterns handles names with glob characters", () => {
+	const [added, addCount] = syncLocalPresetPatterns([], ["a*b"]);
+	assert.equal(addCount, 1);
+	assert.deepEqual(added, ["openrouter/@pi-preset/a*b{,:*}"]);
+	const [removed, removeCount] = syncLocalPresetPatterns(
+		["openrouter/@pi-preset/a*b", "openrouter/@pi-preset/a*b{,:*}"],
+		[],
+	);
+	assert.equal(removeCount, 2);
+	assert.deepEqual(removed, []);
+});
+
 test("resolveRequestModel rewrites local preset ids", () => {
 	const preset = { id: "@pi-preset/fast", name: "@pi-preset/fast", requestModelId: "vendor/model:nitro" };
 	const resolved = resolveRequestModel(preset) as Record<string, any>;

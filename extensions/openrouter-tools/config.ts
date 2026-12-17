@@ -259,9 +259,8 @@ export function normalizeLocalPresets(raw: unknown): Record<string, LocalPreset>
 			const suffix = normalizeSuffix(value.suffix);
 			if (suffix) preset.suffix = suffix;
 		}
-		if (typeof value.serviceTier === "string") {
-			const tier = normalizeTier(value.serviceTier);
-			if (tier !== "auto") preset.serviceTier = tier;
+		if (typeof value.serviceTier === "string" && SERVICE_TIERS.includes(value.serviceTier as ServiceTier)) {
+			preset.serviceTier = value.serviceTier as ServiceTier;
 		}
 		const routing = normalizeRoutingEntry(value.routing);
 		if (routing) preset.routing = routing;
@@ -649,6 +648,8 @@ function localPresetModel(
 				}
 	) as unknown as AliasModel;
 	base.requestModelId = localPresetRequestModel(config, preset, catalogIds);
+	if (base.compat) base.compat = { ...base.compat };
+	if (base.samplingParams) base.samplingParams = { ...base.samplingParams };
 	clearAliasOverrides(base);
 	const routing = localPresetRouting(config, preset);
 	if (Object.keys(routing).length > 0) base.compat = { ...(base.compat ?? {}), openRouterRouting: routing };
@@ -802,8 +803,7 @@ export function syncLocalPresetPatterns(patterns: unknown, names: readonly strin
 		if (typeof pattern === "string" && pattern.startsWith(prefix)) {
 			const rest = pattern.slice(prefix.length);
 			const exact = rest.endsWith("{,:*}") ? rest.slice(0, -"{,:*}".length) : rest;
-			const narrow = !exact.includes("*") && !exact.includes("?") && !exact.includes("[") && !exact.includes("{");
-			if (narrow && !known.has(exact)) {
+			if (exact !== "*" && !known.has(exact)) {
 				changed++;
 				continue;
 			}
