@@ -763,7 +763,8 @@ export async function saveConfig(config: OpenRouterConfig): Promise<void> {
 	settings.openrouter = normalized;
 	if (Array.isArray(settings.enabledModels)) {
 		const [anchored] = anchorEnabledModels(settings.enabledModels, normalized);
-		settings.enabledModels = anchored;
+		const [synced] = syncLocalPresetPatterns(anchored, Object.keys(normalized.localPresets));
+		settings.enabledModels = synced;
 	}
 	await mkdir(dirname(SETTINGS_PATH), { recursive: true });
 	await writeFile(SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
@@ -783,5 +784,37 @@ export function anchorEnabledModels(patterns: unknown, _config: OpenRouterConfig
 		if (anchored !== pattern) changed++;
 		return anchored;
 	});
+	return [next, changed];
+}
+
+/** Add a pattern for each new local preset and drop exact patterns for removed presets. */
+export function syncLocalPresetPatterns(patterns: unknown, names: readonly string[]): [unknown, number] {
+	if (!Array.isArray(patterns)) return [patterns, 0];
+	const known = new Set(names);
+	const forms = (name: string) => [
+		`${PROVIDER}/${LOCAL_PRESET_PREFIX}${name}`,
+		`${PROVIDER}/${LOCAL_PRESET_PREFIX}${name}{,:*}`,
+	];
+	let changed = 0;
+	const next: unknown[] = [];
+	for (const pattern of patterns) {
+		const prefix = `${PROVIDER}/${LOCAL_PRESET_PREFIX}`;
+		if (typeof pattern === "string" && pattern.startsWith(prefix)) {
+			const rest = pattern.slice(prefix.length);
+			const exact = rest.endsWith("{,:*}") ? rest.slice(0, -"{,:*}".length) : rest;
+			const narrow = !exact.includes("*") && !exact.includes("?") && !exact.includes("[") && !exact.includes("{");
+			if (narrow && !known.has(exact)) {
+				changed++;
+				continue;
+			}
+		}
+		next.push(pattern);
+	}
+	for (const name of names) {
+		const wanted = forms(name);
+		if (wanted.some((form) => next.includes(form))) continue;
+		next.push(wanted[1]);
+		changed++;
+	}
 	return [next, changed];
 }

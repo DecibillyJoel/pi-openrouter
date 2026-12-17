@@ -23,6 +23,7 @@ import {
 	routingFor,
 	stripRoutingSuffixes,
 	suffixFor,
+	syncLocalPresetPatterns,
 	synthesizeModels,
 } from "../extensions/openrouter-tools/config.ts";
 
@@ -482,4 +483,28 @@ test("anchorEnabledModels leaves local preset patterns unchanged", () => {
 		"openrouter/@pi-preset/*",
 		"openrouter/vendor/model{,:*}",
 	]);
+});
+
+test("syncLocalPresetPatterns adds and removes exact patterns", () => {
+	const patterns = [
+		"openrouter/@pi-preset/keep{,:*}",
+		"openrouter/@pi-preset/drop",
+		"openrouter/@pi-preset/drop{,:*}",
+		"openrouter/@pi-preset/*",
+		"openrouter/other/model{,:*}",
+	];
+	const [next, changed] = syncLocalPresetPatterns(patterns, ["keep", "new"]);
+	assert.equal(changed, 3);
+	assert.deepEqual(next, [
+		"openrouter/@pi-preset/keep{,:*}",
+		"openrouter/@pi-preset/*",
+		"openrouter/other/model{,:*}",
+		"openrouter/@pi-preset/new{,:*}",
+	]);
+	const [same, none] = syncLocalPresetPatterns(next, ["keep", "new"]);
+	assert.equal(none, 0);
+	assert.deepEqual(same, next);
+	const [passthrough, count] = syncLocalPresetPatterns(undefined, ["keep"]);
+	assert.equal(passthrough, undefined);
+	assert.equal(count, 0);
 });
