@@ -115,11 +115,27 @@ A local preset is an alias for one model slug. The model list shows it as `@pi-p
 | `serviceTier` | Optional service tier for the preset. Default: `serviceTier`. |
 | `routing` | Optional routing fields for the preset. A `null` value removes a global field. |
 
+Example preset:
+
+```json
+{
+  "localPresets": {
+    "fast": {
+      "model": "vendor/model",
+      "suffix": ":nitro",
+      "serviceTier": "priority",
+      "routing": { "sort": "throughput" }
+    }
+  }
+}
+```
+
 A preset name is non-empty and contains no whitespace and no `/`. The target picker skips `@preset/` and `@pi-preset/` ids.
 
 The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. A broad glob stays unchanged.
 
 The extension sends the target slug with the resolved suffix in the request. The model list and the session records keep the `@pi-preset/<name>` id.
+
 ## OpenRouter catalog
 
 The extension refreshes the OpenRouter catalog through the provider wrapper. It fetches `GET /models/user` with your account key. That route lists the chat models your account can use.
