@@ -13,7 +13,7 @@ The package has one extension:
 With this package you can:
 
 - Set an OpenRouter routing suffix or a service tier per model.
-- Pin one OpenRouter provider for a model.
+- Set OpenRouter provider routing fields, globally or for one model.
 - Use the OpenRouter presets on your account as models.
 - Call any OpenRouter REST route from a tool.
 
@@ -29,7 +29,7 @@ pi loads the entry point declared under the `pi` key in `package.json`: `extensi
 
 The extension adds one command and one tool:
 
-- `/openrouter` opens the menu for routing suffixes, service tiers and provider pins.
+- `/openrouter` opens the menu for routing fields, service tiers and suffixes.
 - `openrouter_request` calls any route under `https://openrouter.ai/api/v1`.
 
 ## Configuration
@@ -44,8 +44,8 @@ The default block:
   "modelSuffixes": {},
   "serviceTier": "auto",
   "modelServiceTiers": {},
-  "modelProviderPins": {},
-  "allowFallbacks": true
+  "routing": {},
+  "modelRouting": {}
 }
 ```
 
@@ -59,8 +59,8 @@ The extension wraps the built-in `openrouter` provider. It applies the `openrout
 | `modelSuffixes` | Suffix for one model. |
 | `serviceTier` | Service tier for every OpenRouter request. One of `auto`, `default`, `flex`, `priority`, `ultrafast`. Default `auto`. |
 | `modelServiceTiers` | Service tier for one model. |
-| `modelProviderPins` | Provider to pin for one model. |
-| `allowFallbacks` | Lets OpenRouter use another provider when the pinned provider fails. Default `true`. |
+| `routing` | Provider routing fields for every OpenRouter model. Default `{}`. |
+| `modelRouting` | Provider routing fields for one model. A model field replaces the global field. A `null` value removes the global field. |
 
 | Suffix | Meaning |
 | --- | --- |
@@ -70,18 +70,30 @@ The extension wraps the built-in `openrouter` provider. It applies the `openrout
 | `:free` | Uses the free variant. The suffix applies only when the catalog lists the free variant. |
 | `:online` | The extension strips the suffix from a model id. |
 
+| Field | Value | Example |
+| --- | --- | --- |
+| `allow_fallbacks`, `require_parameters`, `zdr`, `enforce_distillable_text` | `true` or `false` | `true` |
+| `data_collection` | `allow` or `deny` | `deny` |
+| `sort` | `price`, `throughput` or `latency` | `throughput` |
+| `order`, `only`, `ignore`, `quantizations` | Comma-separated list | `modal, fireworks/us` |
+| `max_price` | Price limits per million tokens in `key=value` pairs. Keys: `prompt`, `completion`, `image`, `audio`, `request`. | `prompt=0.38,completion=1.5` |
+| `preferred_min_throughput` | Tokens per second, or percentiles with `p50`, `p75`, `p90`, `p99` | `120` or `p50=100,p90=50` |
+| `preferred_max_latency` | Seconds, or percentiles with `p50`, `p75`, `p90`, `p99` | `0.5` or `p50=0.5,p90=1.5` |
+
 Per-model keys accept the full model id, the id without a suffix and the `openrouter/` form.
 
-A pin sets `compat.openRouterRouting` with the provider order and `allowFallbacks`. A tier other than `auto` sets `samplingParams.service_tier`. The `auto` tier removes the field.
+The extension sets `compat.openRouterRouting` to the merged routing object. It removes the field when the merged object is empty. All `@preset/<slug>` models receive the routing from settings.
+
+A tier other than `auto` sets `samplingParams.service_tier`. The `auto` tier removes the field.
 
 `/openrouter` opens a menu with these rows:
 
 - `Default suffix: <suffix>`
 - `Service tier: <tier>`
-- `Allow fallbacks: on|off`
+- `Routing fields (<n>)`
+- `Per-model routing (<n>)`
 - `Per-model suffixes (<n>)`
 - `Per-model service tiers (<n>)`
-- `Per-model provider pins (<n>)`
 - `Refresh models`
 - `Done`
 
