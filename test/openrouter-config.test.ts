@@ -4,8 +4,12 @@ import {
 	anchorEnabledModels,
 	applyModelSettings,
 	DEFAULT_CONFIG,
+	formatRoutingFieldValue,
 	normalizeConfig,
+	normalizeModelRouting,
+	normalizeRouting,
 	normalizeSuffix,
+	parseRoutingFieldValue,
 	providerPinFor,
 	resolveSuffix,
 	serviceTierFor,
@@ -131,4 +135,68 @@ test("anchorEnabledModels anchors exact OpenRouter patterns only", () => {
 		"openrouter/vendor/model:free{,:*}",
 		"other/provider/model",
 	]);
+});
+
+test("normalizeRouting keeps valid fields and drops unknown or invalid values", () => {
+	const routed = normalizeRouting({
+		data_collection: "deny",
+		sort: "throughput",
+		order: ["modal", "fireworks/us"],
+		only: "reka, fireworks",
+		max_price: { prompt: "0.38", completion: 1.5, bogus: 1 },
+		preferred_min_throughput: { p50: 100, p90: "50", nope: 1 },
+		preferred_max_latency: 2,
+		zdr: true,
+		unknown_field: true,
+		require_parameters: "yes",
+	});
+	assert.deepEqual(routed, {
+		data_collection: "deny",
+		sort: "throughput",
+		order: ["modal", "fireworks/us"],
+		only: ["reka", "fireworks"],
+		max_price: { prompt: 0.38, completion: 1.5 },
+		preferred_min_throughput: { p50: 100, p90: 50 },
+		preferred_max_latency: 2,
+		zdr: true,
+	});
+	assert.deepEqual(normalizeRouting(null), {});
+});
+
+test("normalizeModelRouting keeps null removals and drops empty entries", () => {
+	const modelRouting = normalizeModelRouting({
+		"vendor/model": { sort: null, max_price: { prompt: 0.3 }, bogus: 1 },
+		"vendor/empty": { sort: "sideways" },
+	});
+	assert.deepEqual(modelRouting, {
+		"vendor/model": { sort: null, max_price: { prompt: 0.3 } },
+	});
+	assert.deepEqual(normalizeModelRouting(null), {});
+});
+
+test("parseRoutingFieldValue parses text forms", () => {
+	assert.equal(parseRoutingFieldValue("zdr", "true"), true);
+	assert.equal(parseRoutingFieldValue("zdr", "yes"), undefined);
+	assert.equal(parseRoutingFieldValue("zdr", ""), undefined);
+	assert.equal(parseRoutingFieldValue("data_collection", "deny"), "deny");
+	assert.equal(parseRoutingFieldValue("data_collection", "maybe"), undefined);
+	assert.equal(parseRoutingFieldValue("sort", "throughput"), "throughput");
+	assert.deepEqual(parseRoutingFieldValue("order", "modal, fireworks/us "), ["modal", "fireworks/us"]);
+	assert.equal(parseRoutingFieldValue("order", "  "), undefined);
+	assert.deepEqual(parseRoutingFieldValue("max_price", "prompt=0.38,completion=1.5"), { prompt: 0.38, completion: 1.5 });
+	assert.equal(parseRoutingFieldValue("max_price", "prompt=abc"), undefined);
+	assert.equal(parseRoutingFieldValue("max_price", "bogus=1"), undefined);
+	assert.equal(parseRoutingFieldValue("preferred_min_throughput", "120"), 120);
+	assert.deepEqual(parseRoutingFieldValue("preferred_min_throughput", "p50=100, p90=50"), { p50: 100, p90: 50 });
+	assert.equal(parseRoutingFieldValue("preferred_min_throughput", "p95=10"), undefined);
+	assert.equal(parseRoutingFieldValue("preferred_max_latency", "0.5"), 0.5);
+});
+
+test("formatRoutingFieldValue renders text forms", () => {
+	assert.equal(formatRoutingFieldValue("zdr", true), "true");
+	assert.equal(formatRoutingFieldValue("sort", "throughput"), "throughput");
+	assert.equal(formatRoutingFieldValue("order", ["modal", "fireworks/us"]), "modal,fireworks/us");
+	assert.equal(formatRoutingFieldValue("max_price", { prompt: 0.38, completion: 1.5 }), "prompt=0.38,completion=1.5");
+	assert.equal(formatRoutingFieldValue("preferred_min_throughput", 120), "120");
+	assert.equal(formatRoutingFieldValue("preferred_min_throughput", { p50: 100, p90: 50 }), "p50=100,p90=50");
 });

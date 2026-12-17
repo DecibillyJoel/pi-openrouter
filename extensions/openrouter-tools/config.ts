@@ -60,6 +60,237 @@ function normalizeTier(value: unknown): ServiceTier {
 	return SERVICE_TIERS.includes(value as ServiceTier) ? (value as ServiceTier) : "auto";
 }
 
+/** Provider routing field names that the settings store. */
+export const ROUTING_FIELDS = [
+	"allow_fallbacks",
+	"require_parameters",
+	"zdr",
+	"enforce_distillable_text",
+	"data_collection",
+	"sort",
+	"order",
+	"only",
+	"ignore",
+	"quantizations",
+	"max_price",
+	"preferred_min_throughput",
+	"preferred_max_latency",
+] as const;
+
+export type RoutingField = (typeof ROUTING_FIELDS)[number];
+
+export const DATA_COLLECTION_VALUES = ["allow", "deny"] as const;
+export const SORT_VALUES = ["price", "throughput", "latency"] as const;
+export const MAX_PRICE_KEYS = ["prompt", "completion", "image", "audio", "request"] as const;
+export const PERCENTILE_KEYS = ["p50", "p75", "p90", "p99"] as const;
+
+export interface MaxPrice {
+	prompt?: number;
+	completion?: number;
+	image?: number;
+	audio?: number;
+	request?: number;
+}
+
+export interface LatencyPercentiles {
+	p50?: number;
+	p75?: number;
+	p90?: number;
+	p99?: number;
+}
+
+export interface RoutingConfig {
+	allow_fallbacks?: boolean;
+	require_parameters?: boolean;
+	zdr?: boolean;
+	enforce_distillable_text?: boolean;
+	data_collection?: "allow" | "deny";
+	sort?: "price" | "throughput" | "latency";
+	order?: string[];
+	only?: string[];
+	ignore?: string[];
+	quantizations?: string[];
+	max_price?: MaxPrice;
+	preferred_min_throughput?: number | LatencyPercentiles;
+	preferred_max_latency?: number | LatencyPercentiles;
+}
+
+export type ModelRoutingConfig = { [K in keyof RoutingConfig]?: RoutingConfig[K] | null };
+
+export type RoutingValue = boolean | string | number | string[] | MaxPrice | LatencyPercentiles;
+
+function numericValue(value: unknown): number | undefined {
+	if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : undefined;
+	if (typeof value === "string") {
+		const parsed = Number(value.trim());
+		return value.trim() !== "" && Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+	}
+	return undefined;
+}
+
+function stringList(value: unknown): string[] | undefined {
+	if (Array.isArray(value)) {
+		const items = value.map((item) => (typeof item === "string" ? item.trim() : "")).filter((item) => item !== "");
+		return items.length ? items : undefined;
+	}
+	if (typeof value === "string") {
+		const items = value
+			.split(",")
+			.map((item) => item.trim())
+			.filter((item) => item !== "");
+		return items.length ? items : undefined;
+	}
+	return undefined;
+}
+
+/** Validate one routing field value. Unknown or invalid values give undefined. */
+export function normalizeRoutingValue(field: RoutingField, value: unknown): RoutingValue | undefined {
+	switch (field) {
+		case "allow_fallbacks":
+		case "require_parameters":
+		case "zdr":
+		case "enforce_distillable_text":
+			return typeof value === "boolean" ? value : undefined;
+		case "data_collection": {
+			if (typeof value !== "string") return undefined;
+			const normalized = value.trim().toLowerCase();
+			return DATA_COLLECTION_VALUES.includes(normalized as (typeof DATA_COLLECTION_VALUES)[number]) ? normalized : undefined;
+		}
+		case "sort": {
+			if (typeof value !== "string") return undefined;
+			const normalized = value.trim().toLowerCase();
+			return SORT_VALUES.includes(normalized as (typeof SORT_VALUES)[number]) ? normalized : undefined;
+		}
+		case "order":
+		case "only":
+		case "ignore":
+		case "quantizations":
+			return stringList(value);
+		case "max_price": {
+			if (!isRecord(value)) return undefined;
+			const price: MaxPrice = {};
+			for (const key of MAX_PRICE_KEYS) {
+				const amount = numericValue(value[key]);
+				if (amount !== undefined) price[key] = amount;
+			}
+			return Object.keys(price).length ? price : undefined;
+		}
+		case "preferred_min_throughput":
+		case "preferred_max_latency": {
+			const single = numericValue(value);
+			if (single !== undefined) return single;
+			if (!isRecord(value)) return undefined;
+			const percentiles: LatencyPercentiles = {};
+			for (const key of PERCENTILE_KEYS) {
+				const amount = numericValue(value[key]);
+				if (amount !== undefined) percentiles[key] = amount;
+			}
+			return Object.keys(percentiles).length ? percentiles : undefined;
+		}
+	}
+}
+
+/** Keep valid routing fields and drop everything else. */
+export function normalizeRouting(raw: unknown): RoutingConfig {
+	if (!isRecord(raw)) return {};
+	const routing: Record<string, RoutingValue> = {};
+	for (const field of ROUTING_FIELDS) {
+		const value = normalizeRoutingValue(field, raw[field]);
+		if (value !== undefined) routing[field] = value;
+	}
+	return routing as RoutingConfig;
+}
+
+/** Keep per-model routing overrides. A null value removes the inherited field. */
+export function normalizeModelRouting(raw: unknown): Record<string, ModelRoutingConfig> {
+	if (!isRecord(raw)) return {};
+	const result: Record<string, ModelRoutingConfig> = {};
+	for (const [key, value] of Object.entries(raw)) {
+		if (!isRecord(value)) continue;
+		const entry: Record<string, RoutingValue | null> = {};
+		for (const field of ROUTING_FIELDS) {
+			if (value[field] === null) {
+				entry[field] = null;
+				continue;
+			}
+			const normalized = normalizeRoutingValue(field, value[field]);
+			if (normalized !== undefined) entry[field] = normalized;
+		}
+		if (Object.keys(entry).length) result[key] = entry as ModelRoutingConfig;
+	}
+	return result;
+}
+
+/** Parse one routing field from menu text. Invalid text gives undefined. */
+export function parseRoutingFieldValue(field: RoutingField, text: string): RoutingValue | undefined {
+	const trimmed = text.trim();
+	if (!trimmed) return undefined;
+	switch (field) {
+		case "allow_fallbacks":
+		case "require_parameters":
+		case "zdr":
+		case "enforce_distillable_text": {
+			const lowered = trimmed.toLowerCase();
+			if (lowered === "true") return normalizeRoutingValue(field, true);
+			if (lowered === "false") return normalizeRoutingValue(field, false);
+			return undefined;
+		}
+		case "data_collection":
+		case "sort":
+			return normalizeRoutingValue(field, trimmed.toLowerCase());
+		case "order":
+		case "only":
+		case "ignore":
+		case "quantizations":
+			return normalizeRoutingValue(field, stringList(trimmed));
+		case "max_price": {
+			const raw: Record<string, number> = {};
+			for (const part of trimmed.split(",")) {
+				const pair = part.trim();
+				if (!pair) continue;
+				const at = pair.indexOf("=");
+				if (at < 1) return undefined;
+				const key = pair.slice(0, at).trim();
+				const amount = numericValue(pair.slice(at + 1));
+				if (!MAX_PRICE_KEYS.includes(key as (typeof MAX_PRICE_KEYS)[number]) || amount === undefined) return undefined;
+				raw[key] = amount;
+			}
+			return normalizeRoutingValue(field, raw);
+		}
+		case "preferred_min_throughput":
+		case "preferred_max_latency": {
+			if (!trimmed.includes("=")) return normalizeRoutingValue(field, trimmed);
+			const raw: Record<string, number> = {};
+			for (const part of trimmed.split(",")) {
+				const pair = part.trim();
+				if (!pair) continue;
+				const at = pair.indexOf("=");
+				if (at < 1) return undefined;
+				const key = pair.slice(0, at).trim();
+				const amount = numericValue(pair.slice(at + 1));
+				if (!PERCENTILE_KEYS.includes(key as (typeof PERCENTILE_KEYS)[number]) || amount === undefined) return undefined;
+				raw[key] = amount;
+			}
+			return normalizeRoutingValue(field, raw);
+		}
+	}
+}
+
+/** Render one routing field value as menu text. */
+export function formatRoutingFieldValue(field: RoutingField, value: RoutingValue): string {
+	if (typeof value === "boolean") return value ? "true" : "false";
+	if (typeof value === "string") return value;
+	if (typeof value === "number") return String(value);
+	if (Array.isArray(value)) return value.join(",");
+	const keys = field === "max_price" ? MAX_PRICE_KEYS : PERCENTILE_KEYS;
+	const parts: string[] = [];
+	for (const key of keys) {
+		const amount = (value as Record<string, number | undefined>)[key];
+		if (amount !== undefined) parts.push(`${key}=${amount}`);
+	}
+	return parts.join(",");
+}
+
 /** Validate a settings value and fill the defaults. */
 export function normalizeConfig(raw: unknown): OpenRouterConfig {
 	const source = isRecord(raw) ? raw : {};
