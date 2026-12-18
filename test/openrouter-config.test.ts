@@ -149,6 +149,37 @@ test("resolveSuffix allows :free only when the catalog entry exists", () => {
 	assert.equal(resolveSuffix(config, "vendor/model", new Set(["vendor/model:free"])), ":free");
 });
 
+test("prefixed :free overrides win over the unsuffixed fallback", () => {
+	const config = normalizeConfig({
+		routing: { sort: "throughput" },
+		modelRouting: {
+			"vendor/model": { sort: "latency" },
+			"openrouter/vendor/model:free": { sort: "price" },
+		},
+		modelServiceTiers: {
+			"vendor/model": "flex",
+			"openrouter/vendor/model:free": "priority",
+		},
+		modelStrictTools: {
+			"vendor/model": false,
+			"openrouter/vendor/model:free": true,
+		},
+	});
+	assert.equal(routingFor(config, "vendor/model:free").sort, "price");
+	assert.equal(serviceTierFor(config, "vendor/model:free"), "priority");
+	assert.equal(strictToolsFor(config, "vendor/model:free"), true);
+	const source = {
+		id: "vendor/model:free",
+		name: "Free",
+		compat: { supportsStrictMode: false },
+		samplingParams: { service_tier: "flex" },
+	};
+	const next = applyModelSettings(source as any, config, new Set(["vendor/model:free"]));
+	assert.equal((next as any).compat.openRouterRouting.sort, "price");
+	assert.equal((next as any).compat.supportsStrictMode, true);
+	assert.equal((next as any).samplingParams.service_tier, "priority");
+});
+
 test("applyModelSettings sets model id, provider routing, and service tier", () => {
 	const config = normalizeConfig({
 		defaultSuffix: ":nitro",

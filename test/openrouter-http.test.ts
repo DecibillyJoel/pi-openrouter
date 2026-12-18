@@ -41,10 +41,48 @@ test("requestJson rejects a path that escapes /api/v1", async () => {
 			"%2e%2e/admin",
 			"..%2fadmin",
 			"%2e%2e%2fadmin",
+			"%23%2f..%2f..%2fadmin",
+			"%3f%2f..%2f..%2fadmin",
+			"%252e%252e%252fadmin",
 		]) {
 			await assert.rejects(requestJson("GET", path, options), /must stay under/);
 		}
 		assert.deepEqual(calls, []);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
+test("requestJson rejects an encoded root-relative path that shifts the origin", async () => {
+	const calls: string[] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (url: unknown) => {
+		calls.push(String(url));
+		return new Response("{}", { status: 200 });
+	}) as typeof fetch;
+	try {
+		const root = { ...options, baseUrl: "https://openrouter.ai" };
+		for (const path of ["%2fevil.com/admin", "%2f%2fevil.com/admin"]) {
+			await assert.rejects(requestJson("GET", path, root), /must stay under/);
+		}
+		assert.deepEqual(calls, []);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
+test("requestJson drops a query string from the base URL", async () => {
+	const calls: string[] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (url: unknown) => {
+		calls.push(String(url));
+		return new Response(JSON.stringify({ data: [] }), { status: 200 });
+	}) as typeof fetch;
+	try {
+		const custom = { ...options, baseUrl: "https://proxy.example.com/api/v1?token=old" };
+		const result = await requestJson<{ data: unknown[] }>("GET", "models", custom);
+		assert.deepEqual(result, { data: [] });
+		assert.deepEqual(calls, ["https://proxy.example.com/api/v1/models"]);
 	} finally {
 		globalThis.fetch = original;
 	}

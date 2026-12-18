@@ -9,7 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 const KEY_NAME = "OPENROUTER_API_KEY";
 const API_ENV_PATH = join(homedir(), ".pi", "agent", "api.env");
@@ -68,19 +68,27 @@ export function resolveApiKey(): string | undefined {
 
 function resolveRequestUrl(baseUrl: string, path: string): string {
 	const base = new URL(baseUrl);
-	const basePrefix = `${base.pathname.replace(/\/+$/, "")}/`;
-	const url = new URL(`${baseUrl.replace(/\/+$/, "")}${apiPath(path)}`);
+	const basePath = base.pathname.replace(/\/+$/, "");
+	const basePrefix = `${basePath}/`;
+	const url = new URL(`${base.origin}${basePath}${apiPath(path)}`);
 	const message = `OpenRouter path "${path}" must stay under ${base.origin}${basePrefix}.`;
 	if (url.origin !== base.origin || !url.pathname.startsWith(basePrefix)) {
 		throw new Error(message);
 	}
-	let decoded: string;
+	let decoded = url.pathname;
 	try {
-		decoded = decodeURIComponent(url.pathname);
+		for (let index = 0; index < 10; index++) {
+			const next = decodeURIComponent(decoded);
+			if (next === decoded) break;
+			decoded = next;
+		}
 	} catch {
 		throw new Error(message);
 	}
-	if (!new URL(decoded, base.origin).pathname.startsWith(basePrefix)) {
+	const slashed = decoded.replace(/\\/g, "/");
+	if (slashed.startsWith("//")) throw new Error(message);
+	const normalized = posix.normalize(slashed);
+	if (!normalized.startsWith(basePrefix)) {
 		throw new Error(message);
 	}
 	return url.toString();

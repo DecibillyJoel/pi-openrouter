@@ -437,7 +437,7 @@ export function normalizeConfig(raw: unknown): OpenRouterConfig {
 export function configKeyVariants(canonicalId: string): string[] {
 	const stripped = stripRoutingSuffixes(canonicalId);
 	const withoutFree = stripped.endsWith(":free") ? stripped.slice(0, -":free".length) : stripped;
-	const variants = [canonicalId, stripped, withoutFree, `openrouter/${canonicalId}`, `openrouter/${stripped}`, `openrouter/${withoutFree}`];
+	const variants = [canonicalId, stripped, `openrouter/${canonicalId}`, `openrouter/${stripped}`, withoutFree, `openrouter/${withoutFree}`];
 	return [...new Set(variants)];
 }
 
@@ -527,11 +527,11 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 	}
 	const next: { id: string; api?: string; baseUrl?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id };
 	const compat: { openRouterRouting?: unknown; [key: string]: unknown } = { ...(source.compat ?? {}) };
-	const routing = routingFor(config, configId);
+	const routing = routingFor(config, stripped);
 	const hasRouting = Object.keys(routing).length > 0;
 	if (hasRouting) compat.openRouterRouting = routing;
 	else delete compat.openRouterRouting;
-	const strict = strictToolsFor(config, configId);
+	const strict = strictToolsFor(config, stripped);
 	const baseStrict = strictBase(compat);
 	if (strict !== undefined) {
 		compat.supportsStrictMode = strict;
@@ -544,7 +544,7 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 	}
 	if (Object.keys(compat).length || source.compat !== undefined) next.compat = compat;
 	else delete next.compat;
-	const tier = serviceTierFor(config, configId);
+	const tier = serviceTierFor(config, stripped);
 	if ((hasRouting || strict !== undefined || tier !== "auto") && source.api && source.api !== "openai-completions") {
 		next.api = "openai-completions";
 		if (source.baseUrl) next.baseUrl = openAiBaseUrl(source.baseUrl);
