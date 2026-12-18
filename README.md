@@ -58,7 +58,7 @@ The `strictTools` key is absent by default. The block above shows it set to `fal
 
 ## OpenRouter routing
 
-The extension wraps the built-in `openrouter` provider. It applies the `openrouter` settings to every OpenRouter chat model.
+The extension wraps the built-in `openrouter` provider. It applies the `openrouter` settings to every OpenRouter chat model. The extension switches a model to the `openai-completions` API when routing, service tier or strict tool settings apply to it.
 
 | Key | Meaning |
 | --- | --- |
@@ -175,7 +175,7 @@ The answer fills the context window, the max tokens and the price per million to
 
 Then the extension fetches `GET /presets` and `GET /presets/<slug>`. Each preset becomes a model with the id `@preset/<slug>`. When the source model is missing, the preset has 128 000 context, 8 192 max tokens and zero cost.
 
-The extension keeps a stored model that the live catalog lacks. Without a network, the extension applies the settings to the stored models. Non-chat models pass through unchanged.
+The extension keeps a stored model that the live catalog lacks. Without a network, the extension applies the settings to the stored models. Non-chat models pass through unchanged. At startup, the provider exposes the stored chat models and classifiers before the first refresh.
 
 The extension also fetches `GET /models?output_modalities=decisions` with the same key. That route is the documented Decisions model list. Each answer row becomes a classifier entry with `type: "classifier"`, the price per million input tokens, the context window and the input modalities.
 

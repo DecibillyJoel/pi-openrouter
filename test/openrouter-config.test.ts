@@ -638,19 +638,78 @@ test("applyModelSettings writes strict mode from the global value", () => {
 	const model = { id: "vendor/model", compat: { supportsStrictMode: true } } as never;
 	const off = applyModelSettings(model, { ...DEFAULT_CONFIG, strictTools: false });
 	assert.equal((off.compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
-	const dflt = applyModelSettings(model, DEFAULT_CONFIG);
-	assert.equal((dflt.compat as { supportsStrictMode?: boolean }).supportsStrictMode, undefined);
 });
 
-test("reapplyStoredModels clears a stale strict mode after the global value resets", () => {
-	const stored = {
+test("applyModelSettings keeps the catalog strict mode when strictTools is unset", () => {
+	const model = { id: "vendor/model", compat: { supportsStrictMode: true } } as never;
+	const dflt = applyModelSettings(model, DEFAULT_CONFIG);
+	assert.equal((dflt.compat as { supportsStrictMode?: boolean }).supportsStrictMode, true);
+});
+
+test("reapplyStoredModels restores the catalog strict mode after the global value resets", () => {
+	const catalogModel = {
 		id: "vendor/model",
 		compat: { supportsStrictMode: true, thinkingFormat: "openrouter" },
 	} as never;
+	const applied = applyModelSettings(catalogModel, { ...DEFAULT_CONFIG, strictTools: false });
+	const stored = JSON.parse(JSON.stringify(applied));
+	assert.equal((stored.compat as Record<string, unknown>).supportsStrictMode, false);
 	const models = reapplyStoredModels([stored], DEFAULT_CONFIG);
 	const compat = (models[0] as { compat?: Record<string, unknown> }).compat;
-	assert.equal(compat?.supportsStrictMode, undefined);
+	assert.equal(compat?.supportsStrictMode, true);
 	assert.equal(compat?.thinkingFormat, "openrouter");
+	assert.equal(compat?.openRouterCatalogStrictMode, undefined);
+});
+
+test("applyModelSettings keeps the catalog strict mode on the offline path when unset", () => {
+	const catalogModel = {
+		id: "vendor/model",
+		compat: { supportsStrictMode: true },
+	} as never;
+	const applied = applyModelSettings(catalogModel, { ...DEFAULT_CONFIG, strictTools: false });
+	const stored = JSON.parse(JSON.stringify(applied));
+	const models = offlineModels([stored], [], DEFAULT_CONFIG);
+	const compat = (models[0] as { compat?: Record<string, unknown> }).compat;
+	assert.equal(compat?.supportsStrictMode, true);
+});
+
+test("applyModelSettings keeps catalog strict mode for a local preset without a strict value", () => {
+	const config = {
+		...DEFAULT_CONFIG,
+		localPresets: { p: { model: "vendor/model" } },
+	};
+	const virtuals = localPresetVirtualModels([{ id: "vendor/model", compat: { supportsStrictMode: true } } as never], config);
+	const preset = virtuals.find((entry) => entry.id === "@pi-preset/p");
+	assert.equal(((preset?.target as Record<string, any>).compat as { supportsStrictMode?: boolean }).supportsStrictMode, true);
+});
+
+test("applyModelSettings converts a routed anthropic model to openai-completions", () => {
+	const model = {
+		id: "~anthropic/claude-fable-latest",
+		api: "anthropic-messages",
+		compat: { forceAdaptiveThinking: true },
+	} as never;
+	const unchanged = applyModelSettings(model, DEFAULT_CONFIG) as Record<string, any>;
+	assert.equal(unchanged.api, "anthropic-messages");
+	const routed = applyModelSettings(model, normalizeConfig({ routing: { sort: "throughput" } })) as Record<string, any>;
+	assert.equal(routed.api, "openai-completions");
+	const tiered = applyModelSettings(model, normalizeConfig({ serviceTier: "priority" })) as Record<string, any>;
+	assert.equal(tiered.api, "openai-completions");
+	const strict = applyModelSettings(model, normalizeConfig({ strictTools: false })) as Record<string, any>;
+	assert.equal(strict.api, "openai-completions");
+});
+
+test("a local preset converts an anthropic target when it applies routing", () => {
+	const config = normalizeConfig({
+		routing: { sort: "throughput" },
+		localPresets: { fast: { model: "~anthropic/claude-fable-latest" } },
+	});
+	const virtuals = localPresetVirtualModels(
+		[{ id: "~anthropic/claude-fable-latest", api: "anthropic-messages", compat: { forceAdaptiveThinking: true } } as never],
+		config,
+	);
+	const preset = virtuals.find((entry) => entry.id === "@pi-preset/fast");
+	assert.equal((preset?.target as Record<string, any>).api, "openai-completions");
 });
 
 test("settingsPath resolves PI_CODING_AGENT_DIR on each call", async () => {

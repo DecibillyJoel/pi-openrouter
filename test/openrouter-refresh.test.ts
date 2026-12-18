@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier.startsWith(".") && specifier.endsWith(".js")) {
+			try {
+				return nextResolve(specifier, context);
+			} catch {
+				return nextResolve(`${specifier.slice(0, -3)}.ts`, context);
+			}
+		}
+		return nextResolve(specifier, context);
+	},
+});
+
+const dir = mkdtempSync(join(tmpdir(), "pi-openrouter-refresh-"));
+process.env.PI_CODING_AGENT_DIR = dir;
+
+after(() => {
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const { fetchPresets, createOpenRouterProvider } = await import("../extensions/openrouter-tools/catalog.ts");
+
+function jsonResponse(body: unknown): Response {
+	return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+}
+
+async function withFetch(
+	handler: (url: string) => Response | Promise<Response>,
+	run: () => Promise<void>,
+): Promise<void> {
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (input: unknown) => handler(String(input))) as typeof fetch;
+	try {
+		await run();
+	} finally {
+		globalThis.fetch = original;
+	}
+}
+
+function networkContext(publish?: (publication: { update?: () => void }) => Promise<boolean>) {
+	return {
+		allowNetwork: true,
+		stored: { models: [] },
+		publish:
+			publish ??
+			(async (publication: { update?: () => void }) => {
+				publication.update?.();
+				return true;
+			}),
+		credential: { type: "api_key", key: "test-key" },
+		force: true,
+		signal: new AbortController().signal,
+		baseUrl: undefined,
+	} as never;
+}
+
+function decisionRow(id: string) {
+	return {
+		id,
+		name: id,
+		architecture: { input_modalities: ["text"] },
+		context_length: 128000,
+		pricing: { prompt: "0.0000001", completion: "0" },
+	};
+}
+
+test("fetchPresets keeps a summary when its detail request fails", async () => {
+	let result;
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/presets")) {
+				return jsonResponse({
+					data: [
+						{ slug: "one", name: "One" },
+						{ slug: "two", name: "Two", description: "Second" },
+					],
+				});
+			}
+			if (url.endsWith("/presets/one")) return new Response("boom", { status: 500 });
+			if (url.endsWith("/presets/two")) {
+				return jsonResponse({
+					data: {
+						slug: "two",
+						name: "Two",
+						description: "Second",
+						designated_version: { config: { model: "vendor/model" } },
+					},
+				});
+			}
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			result = await fetchPresets({
+				credential: { type: "api_key", key: "k" },
+				signal: new AbortController().signal,
+			} as never);
+		},
+	);
+	assert.deepEqual(result, [
+		{ slug: "one", name: "One" },
+		{ slug: "two", name: "Two", description: "Second", modelId: "vendor/model" },
+	]);
+});
+
+test("fetchPresets rejects an unparseable list response", async () => {
+	await withFetch(
+		() => jsonResponse({ unexpected: true }),
+		async () => {
+			await assert.rejects(
+				fetchPresets({
+					credential: { type: "api_key", key: "k" },
+					signal: new AbortController().signal,
+				} as never),
+				/Invalid OpenRouter presets list response/,
+			);
+		},
+	);
+});
+
+test("getAllModels keeps image models and omitted static classifiers with a live list", async () => {
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return new Response("", { status: 404 });
+			if (url.includes("/models?output_modalities=decisions")) {
+				return jsonResponse({ data: [decisionRow("cloudflare/clef")] });
+			}
+			if (url.endsWith("/presets")) return jsonResponse({ data: [] });
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext());
+		},
+	);
+	const ids = ((provider.getAllModels?.() ?? provider.getModels()) as unknown as Record<string, any>[]).map(
+		(model) => model.id,
+	);
+	assert.ok(ids.includes("cloudflare/clef"));
+	assert.ok(ids.includes("~typesafe/jev-latest"));
+	assert.ok(ids.includes("google/gemini-2.5-flash-image"));
+});
+
+test("a superseded refresh does not overwrite live classifiers or presets", async () => {
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return new Response("", { status: 404 });
+			if (url.includes("/models?output_modalities=decisions")) {
+				return jsonResponse({ data: [decisionRow("classifier/first")] });
+			}
+			if (url.endsWith("/presets")) return jsonResponse({ data: [{ slug: "first", name: "First" }] });
+			if (url.endsWith("/presets/first")) {
+				return jsonResponse({
+					data: {
+						slug: "first",
+						name: "First",
+						designated_version: { config: { model: "vendor/model" } },
+					},
+				});
+			}
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext());
+		},
+	);
+	const firstChat = (provider.getModels() as unknown as Record<string, any>[]).map((model) => model.id);
+	assert.ok(firstChat.includes("@preset/first"));
+
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return new Response("", { status: 404 });
+			if (url.includes("/models?output_modalities=decisions")) {
+				return jsonResponse({ data: [decisionRow("classifier/second")] });
+			}
+			if (url.endsWith("/presets")) return jsonResponse({ data: [{ slug: "second", name: "Second" }] });
+			if (url.endsWith("/presets/second")) {
+				return jsonResponse({
+					data: {
+						slug: "second",
+						name: "Second",
+						designated_version: { config: { model: "vendor/model" } },
+					},
+				});
+			}
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(
+				networkContext(async () => false),
+			);
+		},
+	);
+	const afterSupersededAll = ((provider.getAllModels?.() ?? provider.getModels()) as unknown as Record<string, any>[]).map(
+		(model) => model.id,
+	);
+	const afterSupersededChat = (provider.getModels() as unknown as Record<string, any>[]).map((model) => model.id);
+	assert.ok(afterSupersededAll.includes("classifier/first"));
+	assert.equal(afterSupersededAll.includes("classifier/second"), false);
+	assert.ok(afterSupersededChat.includes("@preset/first"));
+	assert.equal(afterSupersededChat.includes("@preset/second"), false);
+
+	await provider.refreshModels!({
+		allowNetwork: false,
+		stored: { models: [] },
+		publish: async (publication: { update?: () => void }) => {
+			publication.update?.();
+			return true;
+		},
+		credential: undefined,
+		force: undefined,
+		signal: undefined,
+		baseUrl: undefined,
+	} as never);
+	const offlineChat = (provider.getModels() as unknown as Record<string, any>[]).map((model) => model.id);
+	const offlineAll = ((provider.getAllModels?.() ?? provider.getModels()) as unknown as Record<string, any>[]).map(
+		(model) => model.id,
+	);
+	assert.ok(offlineChat.includes("@preset/first"), "the last accepted preset list remains");
+	assert.equal(offlineChat.includes("@preset/second"), false);
+	assert.ok(offlineAll.includes("classifier/first"), "the last accepted classifier list remains");
+	assert.equal(offlineAll.includes("classifier/second"), false);
+});
+
+test("a failed presets list keeps the previous preset models", async () => {
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return new Response("", { status: 404 });
+			if (url.includes("/models?output_modalities=decisions")) {
+				return jsonResponse({ data: [decisionRow("classifier/old")] });
+			}
+			if (url.endsWith("/presets")) return jsonResponse({ data: [{ slug: "old", name: "Old" }] });
+			if (url.endsWith("/presets/old")) {
+				return jsonResponse({
+					data: {
+						slug: "old",
+						name: "Old",
+						designated_version: { config: { model: "vendor/model" } },
+					},
+				});
+			}
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext());
+		},
+	);
+	let chatIds = (provider.getModels() as unknown as Record<string, any>[]).map((model) => model.id);
+	assert.ok(chatIds.includes("@preset/old"));
+
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return new Response("", { status: 404 });
+			if (url.includes("/models?output_modalities=decisions")) {
+				return jsonResponse({ data: [decisionRow("classifier/old")] });
+			}
+			if (url.endsWith("/presets")) return jsonResponse({ unexpected: true });
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext());
+		},
+	);
+	chatIds = (provider.getModels() as unknown as Record<string, any>[]).map((model) => model.id);
+	assert.ok(chatIds.includes("@preset/old"));
+});

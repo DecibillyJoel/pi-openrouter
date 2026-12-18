@@ -3,6 +3,8 @@
  * the routing suffix, provider pin, and service tier from settings. The base
  * provider still owns auth and request dispatch.
  */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Provider, RefreshModelsContext } from "@earendil-works/pi-ai/models";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
@@ -18,6 +20,7 @@ import {
 	parsePresetDetail,
 	parsePresetList,
 	resolveRequestModel,
+	settingsPath,
 	synthesizeModels,
 	fetchDecisionModels,
 	localPresetTargets,
@@ -135,18 +138,41 @@ export async function fetchPresets(context: RefreshModelsContext): Promise<Prese
 		signal: context.signal,
 		key,
 	});
+	const validList =
+		Array.isArray(listRaw) ||
+		(typeof listRaw === "object" && listRaw !== null && Array.isArray((listRaw as { data?: unknown }).data));
+	if (!validList) throw new Error("Invalid OpenRouter presets list response");
 	const summaries = parsePresetList(listRaw);
 	const presets: PresetInfo[] = [];
 	for (const summary of summaries) {
-		const detailRaw = await requestJson<unknown>("GET", `/presets/${encodeURIComponent(summary.slug)}`, {
-			baseUrl,
-			timeoutMs: REQUEST_TIMEOUT_MS,
-			signal: context.signal,
-			key,
-		});
-		presets.push(parsePresetDetail(detailRaw) ?? summary);
+		try {
+			const detailRaw = await requestJson<unknown>("GET", `/presets/${encodeURIComponent(summary.slug)}`, {
+				baseUrl,
+				timeoutMs: REQUEST_TIMEOUT_MS,
+				signal: context.signal,
+				key,
+			});
+			presets.push(parsePresetDetail(detailRaw) ?? summary);
+		} catch (error) {
+			if (context.signal?.aborted) throw error;
+			presets.push(summary);
+		}
 	}
 	return presets;
+}
+
+function storedModelsSync(): ProviderModelConfig[] {
+	try {
+		const text = readFileSync(join(dirname(settingsPath()), "models-store.json"), "utf8");
+		const parsed: unknown = JSON.parse(text);
+		if (typeof parsed !== "object" || parsed === null) return [];
+		const entry = (parsed as Record<string, unknown>)[PROVIDER];
+		if (typeof entry !== "object" || entry === null) return [];
+		const models = (entry as { models?: unknown }).models;
+		return Array.isArray(models) ? (models as ProviderModelConfig[]) : [];
+	} catch {
+		return [];
+	}
 }
 
 function hideTargets(models: ProviderModelConfig[]): ProviderModelConfig[] {
@@ -154,21 +180,14 @@ function hideTargets(models: ProviderModelConfig[]): ProviderModelConfig[] {
 	return models.filter((model) => !currentTargetIds.has(model.id));
 }
 
+/** Return the visible chat models of the current catalog. */
+export function visibleChatModels(): readonly ProviderModelConfig[] {
+	return hideTargets(currentChat);
+}
+
 /** Create the OpenRouter provider with routing settings applied to its catalog. */
 export function createOpenRouterProvider(): Provider {
 	const base = openrouterProvider();
-
-	if (!currentChat.length) {
-		try {
-			const initial = base.getModels() as unknown as ProviderModelConfig[];
-			const targets = localPresetTargets(initial, loadConfigSync());
-			const targetIds = new Set(targets.keys());
-			currentTargetIds = targetIds;
-			currentChat = [...initial.filter((model) => !targetIds.has(model.id)), ...targets.values()];
-		} catch {
-			currentChat = [];
-		}
-	}
 
 	const nonChatModels = (): unknown[] => {
 		try {
@@ -182,6 +201,26 @@ export function createOpenRouterProvider(): Provider {
 		}
 	};
 
+	if (!currentChat.length) {
+		try {
+			const config = loadConfigSync();
+			const stored = storedModelsSync();
+			if (currentClassifiers.length === 0) {
+				const storedClassifiers = stored.filter((model) => (model as { type?: string }).type === "classifier");
+				if (storedClassifiers.length > 0) currentClassifiers = storedClassifiers;
+			}
+			const storedChat = stored.length > 0 ? offlineModels(stored, [], config) : [];
+			const initial =
+				storedChat.length > 0 ? storedChat : (base.getModels() as unknown as ProviderModelConfig[]);
+			const targets = localPresetTargets(initial, config);
+			const targetIds = new Set(targets.keys());
+			currentTargetIds = targetIds;
+			currentChat = [...initial.filter((model) => !targetIds.has(model.id)), ...targets.values()];
+		} catch {
+			currentChat = [];
+		}
+	}
+
 	const provider: Provider = {
 		id: PROVIDER,
 		name: base.name,
@@ -190,7 +229,7 @@ export function createOpenRouterProvider(): Provider {
 		auth: base.auth,
 		getModels: () => currentChat as never,
 		getAllModels: () =>
-			[...(currentClassifiers.length > 0 ? currentClassifiers : classifierModels(nonChatModels() as ProviderModelConfig[], [], [])), ...currentChat] as never,
+			[...classifierModels(nonChatModels() as ProviderModelConfig[], currentClassifiers, []), ...currentChat] as never,
 		refreshModelsAuth: base.refreshModelsAuth,
 		filterModels: (models, credential) => {
 			const visible = hideTargets(models as unknown as ProviderModelConfig[]);
@@ -217,21 +256,20 @@ export function createOpenRouterProvider(): Provider {
 			const config = await loadConfig();
 			let synthesized: ProviderModelConfig[];
 			const storedAll = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
-			if (currentClassifiers.length === 0) {
-				const storedClassifiers = storedAll.filter((model) => model.type === "classifier");
-				if (storedClassifiers.length > 0) currentClassifiers = storedClassifiers;
-			}
+			const storedClassifiers = storedAll.filter((model) => model.type === "classifier");
+			let nextClassifiers = currentClassifiers.length > 0 ? currentClassifiers : storedClassifiers;
+			let nextPresets = lastPresets;
 
 			if (context.allowNetwork) {
 				const catalog = await personalizeOpenRouterCatalog(base.getModels(), context);
 				const decisionModels = await fetchDecisionModels(context);
-				if (decisionModels.length > 0) currentClassifiers = decisionModels;
-				let presets = lastPresets ?? [];
+				if (decisionModels.length > 0) nextClassifiers = decisionModels;
+				let presets = nextPresets ?? [];
 				try {
 					const fetched = await fetchPresets(context);
 					if (fetched !== undefined) {
 						presets = fetched;
-						lastPresets = fetched;
+						nextPresets = fetched;
 					}
 				} catch {
 					// Keep the last successful preset list.
@@ -243,13 +281,13 @@ export function createOpenRouterProvider(): Provider {
 			} else {
 				const stored = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
 				const presetModels = stored.filter((model) => model.id.startsWith("@preset/"));
-				if (lastPresets === undefined && presetModels.length) {
-					lastPresets = presetModels.map((model) => ({
+				if (nextPresets === undefined && presetModels.length) {
+					nextPresets = presetModels.map((model) => ({
 						slug: model.id.slice("@preset/".length),
 						name: model.name,
 					}));
 				}
-				synthesized = offlineModels(stored, lastPresets ?? [], config);
+				synthesized = offlineModels(stored, nextPresets ?? [], config);
 			}
 
 			const chat = synthesized.map((model) => {
@@ -264,7 +302,7 @@ export function createOpenRouterProvider(): Provider {
 			const targets = localPresetTargets(chat, config);
 			const targetIds = new Set(targets.keys());
 			const visibleChat = chat.filter((model) => !targetIds.has(model.id));
-			const classifiers = classifierModels(nonChatModels() as ProviderModelConfig[], currentClassifiers, storedAll);
+			const classifiers = classifierModels(nonChatModels() as ProviderModelConfig[], nextClassifiers, storedAll);
 			const allModels = [...classifiers, ...visibleChat] as never;
 
 			await context.publish({
@@ -275,6 +313,8 @@ export function createOpenRouterProvider(): Provider {
 					// them here. The filter wrappers hide them from the picker.
 					currentChat = [...visibleChat, ...targets.values()];
 					currentTargetIds = targetIds;
+					currentClassifiers = nextClassifiers;
+					lastPresets = nextPresets;
 					syncVirtualPresets(config, visibleChat);
 				},
 			});

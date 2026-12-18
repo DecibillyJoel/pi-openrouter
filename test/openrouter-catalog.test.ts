@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+
+const agentDir = mkdtempSync(join(tmpdir(), "pi-openrouter-catalog-"));
+process.env.PI_CODING_AGENT_DIR = agentDir;
+
+after(() => {
+	rmSync(agentDir, { recursive: true, force: true });
+});
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
@@ -204,7 +214,10 @@ test("a stored classifier survives the offline refresh", async () => {
 	await provider.refreshModels!({
 		allowNetwork: false,
 		stored: { models: stored },
-		publish: async () => {},
+		publish: async (publication: { update?: () => void }) => {
+			publication.update?.();
+			return true;
+		},
 		credential: undefined,
 		force: undefined,
 		signal: undefined,

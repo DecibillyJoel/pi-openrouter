@@ -491,6 +491,16 @@ export function stripRoutingSuffixes(id: string): string {
 	}
 }
 
+const STRICT_BASE_KEY = "openRouterCatalogStrictMode";
+
+function strictBase(compat: Record<string, unknown>): { present: boolean; value: boolean | undefined } {
+	if (Object.prototype.hasOwnProperty.call(compat, STRICT_BASE_KEY)) {
+		const raw = compat[STRICT_BASE_KEY];
+		return { present: true, value: typeof raw === "boolean" ? raw : undefined };
+	}
+	return { present: false, value: typeof compat.supportsStrictMode === "boolean" ? compat.supportsStrictMode : undefined };
+}
+
 /** Return the suffix to append. The `:free` suffix needs a catalog entry. */
 export function resolveSuffix(config: OpenRouterConfig, canonicalId: string, catalogIds?: ReadonlySet<string>): string {
 	const canonical = stripRoutingSuffixes(canonicalId);
@@ -501,7 +511,7 @@ export function resolveSuffix(config: OpenRouterConfig, canonicalId: string, cat
 
 /** Return a copy of one model with the configured suffix, pin, and tier. */
 export function applyModelSettings<T extends ProviderModelConfig>(model: T, config: OpenRouterConfig, catalogIds?: ReadonlySet<string>, options?: { keepId?: boolean }): T {
-	const source = model as unknown as { id: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } };
+	const source = model as unknown as { id: string; api?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } };
 	const stripped = stripRoutingSuffixes(source.id);
 	const configId = stripped.endsWith(":free") ? stripped.slice(0, -":free".length) : stripped;
 	let id = source.id;
@@ -510,17 +520,29 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 		if (suffix === ":free" && stripped.endsWith(":free")) suffix = "";
 		id = `${stripped}${suffix}`;
 	}
-	const next: { id: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id };
+	const next: { id: string; api?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id };
 	const compat: { openRouterRouting?: unknown; [key: string]: unknown } = { ...(source.compat ?? {}) };
 	const routing = routingFor(config, configId);
-	if (Object.keys(routing).length) compat.openRouterRouting = routing;
+	const hasRouting = Object.keys(routing).length > 0;
+	if (hasRouting) compat.openRouterRouting = routing;
 	else delete compat.openRouterRouting;
 	const strict = strictToolsFor(config, configId);
-	if (strict !== undefined) compat.supportsStrictMode = strict;
-	else delete compat.supportsStrictMode;
+	const baseStrict = strictBase(compat);
+	if (strict !== undefined) {
+		compat.supportsStrictMode = strict;
+		if (baseStrict.value !== strict) compat[STRICT_BASE_KEY] = baseStrict.value ?? null;
+		else delete compat[STRICT_BASE_KEY];
+	} else if (baseStrict.present) {
+		if (baseStrict.value === undefined) delete compat.supportsStrictMode;
+		else compat.supportsStrictMode = baseStrict.value;
+		delete compat[STRICT_BASE_KEY];
+	}
 	if (Object.keys(compat).length || source.compat !== undefined) next.compat = compat;
 	else delete next.compat;
 	const tier = serviceTierFor(config, configId);
+	if ((hasRouting || strict !== undefined || tier !== "auto") && source.api && source.api !== "openai-completions") {
+		next.api = "openai-completions";
+	}
 	let params: { service_tier?: string; [key: string]: unknown } | undefined = source.samplingParams ? { ...source.samplingParams } : undefined;
 	if (tier === "auto") {
 		if (params) {
@@ -607,6 +629,7 @@ export function parsePresetDetail(raw: unknown): PresetInfo | undefined {
 interface AliasModel {
 	id: string;
 	name: string;
+	api?: string;
 	requestModelId?: string;
 	compat?: { openRouterRouting?: unknown; [key: string]: unknown };
 	samplingParams?: { service_tier?: string; [key: string]: unknown };
@@ -691,13 +714,25 @@ function localPresetModel(
 	if (base.compat) base.compat = { ...base.compat };
 	if (base.samplingParams) base.samplingParams = { ...base.samplingParams };
 	clearAliasOverrides(base);
+	const compat: Record<string, unknown> = { ...(base.compat ?? {}) };
 	const strict = typeof preset.strictTools === "boolean" ? preset.strictTools : config.strictTools;
-	if (strict !== undefined) base.compat = { ...(base.compat ?? {}), supportsStrictMode: strict };
-	else if (base.compat) delete base.compat.supportsStrictMode;
+	const baseStrict = strictBase(compat);
+	if (strict !== undefined) compat.supportsStrictMode = strict;
+	else if (baseStrict.present) {
+		if (baseStrict.value === undefined) delete compat.supportsStrictMode;
+		else compat.supportsStrictMode = baseStrict.value;
+	}
+	delete compat[STRICT_BASE_KEY];
 	const routing = localPresetRouting(config, preset);
-	if (Object.keys(routing).length > 0) base.compat = { ...(base.compat ?? {}), openRouterRouting: routing };
+	const hasRouting = Object.keys(routing).length > 0;
+	if (hasRouting) compat.openRouterRouting = routing;
 	const tier = localPresetTier(config, preset);
 	if (tier !== "auto") base.samplingParams = { ...(base.samplingParams ?? {}), service_tier: tier };
+	if ((hasRouting || strict !== undefined || tier !== "auto") && base.api && base.api !== "openai-completions") {
+		base.api = "openai-completions";
+	}
+	if (Object.keys(compat).length > 0) base.compat = compat;
+	else delete base.compat;
 	return base as unknown as ProviderModelConfig;
 }
 

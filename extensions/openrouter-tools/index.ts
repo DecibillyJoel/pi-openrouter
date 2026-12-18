@@ -5,7 +5,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { createOpenRouterProvider } from "./catalog.js";
+import { createOpenRouterProvider, visibleChatModels } from "./catalog.js";
 import {
 	BASE_URL,
 	PROVIDER,
@@ -94,7 +94,8 @@ export default function (pi: ExtensionAPI) {
 				settings.enabledModels = synced;
 				await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 			}
-			syncVirtualPresets();
+			const catalog = visibleChatModels();
+			syncVirtualPresets(config, catalog.length > 0 ? catalog : undefined);
 		} catch {
 			// Anchoring is best effort. The next settings save anchors the patterns.
 		}
