@@ -427,7 +427,8 @@ test("localPresetVirtualModels maps each preset to a virtual model and a target"
 	const fast = virtuals.find((entry) => entry.id === "@pi-preset/fast")!;
 	assert.equal(fast.provider, LOCAL_PRESET_PROVIDER);
 	assert.equal(fast.name, "@pi-preset/fast");
-	assert.equal(fast.target.id, "vendor/model:nitro");
+	assert.equal(fast.target.id, "@pi-preset/fast");
+	assert.equal((fast.target as Record<string, any>).requestModelId, "vendor/model:nitro");
 	assert.equal(fast.contextWindow, 1000);
 	assert.equal(fast.thinkingLevels.includes("high"), true);
 	const fastTarget = fast.target as Record<string, any>;
@@ -435,14 +436,16 @@ test("localPresetVirtualModels maps each preset to a virtual model and a target"
 	assert.equal(fastTarget.compat.thinkingFormat, "openrouter");
 	assert.deepEqual(fastTarget.samplingParams, { top_p: 0.9, service_tier: "priority" });
 	const plain = virtuals.find((entry) => entry.id === "@pi-preset/plain")!;
-	assert.equal(plain.target.id, "vendor/model");
+	assert.equal(plain.target.id, "@pi-preset/plain");
+	assert.equal((plain.target as Record<string, any>).requestModelId, "vendor/model");
 	assert.deepEqual((plain.target as Record<string, any>).compat.openRouterRouting, { sort: "price", zdr: true });
 	const missing = virtuals.find((entry) => entry.id === "@pi-preset/missing")!;
-	assert.equal(missing.target.id, "vendor/absent");
+	assert.equal(missing.target.id, "@pi-preset/missing");
+	assert.equal((missing.target as Record<string, any>).requestModelId, "vendor/absent");
 	assert.equal(missing.thinkingLevels.length, 1);
 	assert.equal(missing.contextWindow, 128000);
 	const targets = localPresetTargets(catalog as never, config);
-	assert.equal(targets.get("vendor/model:nitro")?.id, "vendor/model:nitro");
+	assert.equal(targets.get("@pi-preset/fast")?.id, "@pi-preset/fast");
 	assert.equal(synthesizeModels(catalog as never, [], config).some((model) => model.id.startsWith("@pi-preset/")), false);
 });
 

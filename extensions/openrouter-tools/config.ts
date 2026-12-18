@@ -666,7 +666,8 @@ function localPresetModel(
 	config: OpenRouterConfig,
 	catalogIds: ReadonlySet<string>,
 ): ProviderModelConfig {
-	const id = localPresetRequestModel(config, preset, catalogIds);
+	const requestModelId = localPresetRequestModel(config, preset, catalogIds);
+	const id = `${LOCAL_PRESET_PREFIX}${name}`;
 	const base = (
 		source
 			? { ...source, id, name }
@@ -679,7 +680,8 @@ function localPresetModel(
 					contextWindow: 128000,
 					maxTokens: 8192,
 				}
-	) as unknown as AliasModel;
+	) as unknown as AliasModel & { requestModelId?: string };
+	base.requestModelId = requestModelId;
 	if (base.compat) base.compat = { ...base.compat };
 	if (base.samplingParams) base.samplingParams = { ...base.samplingParams };
 	clearAliasOverrides(base);
