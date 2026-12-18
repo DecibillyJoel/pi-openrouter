@@ -11,6 +11,7 @@ import {
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
 	loadConfig,
+	loadConfigSync,
 	classifierModels,
 	mergeStoredChatModels,
 	offlineModels,
@@ -159,7 +160,11 @@ export function createOpenRouterProvider(): Provider {
 
 	if (!currentChat.length) {
 		try {
-			currentChat = base.getModels() as unknown as ProviderModelConfig[];
+			const initial = base.getModels() as unknown as ProviderModelConfig[];
+			const targets = localPresetTargets(initial, loadConfigSync());
+			const targetIds = new Set(targets.keys());
+			currentTargetIds = targetIds;
+			currentChat = [...initial.filter((model) => !targetIds.has(model.id)), ...targets.values()];
 		} catch {
 			currentChat = [];
 		}
@@ -259,19 +264,18 @@ export function createOpenRouterProvider(): Provider {
 			const targets = localPresetTargets(chat, config);
 			const targetIds = new Set(targets.keys());
 			const visibleChat = chat.filter((model) => !targetIds.has(model.id));
-			// Keep the hidden targets in the provider catalog so a routed request can
-			// resolve them. The filter wrappers hide them from the picker.
-			currentChat = [...visibleChat, ...targets.values()];
-			currentTargetIds = targetIds;
-			syncVirtualPresets(config, visibleChat);
 			const classifiers = classifierModels(nonChatModels() as ProviderModelConfig[], currentClassifiers, storedAll);
 			const allModels = [...classifiers, ...visibleChat] as never;
 
 			await context.publish({
 				persist: { models: allModels, checkedAt: Date.now() },
 				update: () => {
+					// Keep the hidden targets in the provider catalog so a routed request can
+					// resolve them. Models.getModel reads getModels(), so getPhysicalModel needs
+					// them here. The filter wrappers hide them from the picker.
 					currentChat = [...visibleChat, ...targets.values()];
 					currentTargetIds = targetIds;
+					syncVirtualPresets(config, visibleChat);
 				},
 			});
 		},

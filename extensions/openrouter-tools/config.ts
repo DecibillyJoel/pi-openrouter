@@ -517,6 +517,7 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 	else delete compat.openRouterRouting;
 	const strict = strictToolsFor(config, configId);
 	if (strict !== undefined) compat.supportsStrictMode = strict;
+	else delete compat.supportsStrictMode;
 	if (Object.keys(compat).length || source.compat !== undefined) next.compat = compat;
 	else delete next.compat;
 	const tier = serviceTierFor(config, configId);
@@ -674,6 +675,9 @@ function localPresetModel(
 			: {
 					id,
 					name,
+					provider: PROVIDER,
+					api: "openai-completions",
+					baseUrl: BASE_URL,
 					reasoning: false,
 					input: ["text"],
 					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -915,16 +919,14 @@ export function offlineModels(stored: readonly ProviderModelConfig[], presets: r
 }
 
 /** Read the settings file shim used by the sync and async readers. */
-function settingsPath(): string {
+export function settingsPath(): string {
 	const dir = process.env.PI_CODING_AGENT_DIR?.trim();
 	return join(dir || join(homedir(), ".pi", "agent"), "settings.json");
 }
 
-const SETTINGS_PATH = settingsPath();
-
 async function readSettings(): Promise<Record<string, unknown>> {
 	try {
-		const text = await readFile(SETTINGS_PATH, "utf8");
+		const text = await readFile(settingsPath(), "utf8");
 		const parsed: unknown = JSON.parse(text);
 		return isRecord(parsed) ? (parsed as Record<string, unknown>) : {};
 	} catch {
@@ -959,8 +961,9 @@ export async function saveConfig(config: OpenRouterConfig): Promise<void> {
 		const [synced] = syncLocalPresetPatterns(anchored, Object.keys(normalized.localPresets));
 		settings.enabledModels = synced;
 	}
-	await mkdir(dirname(SETTINGS_PATH), { recursive: true });
-	await writeFile(SETTINGS_PATH, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+	const path = settingsPath();
+	await mkdir(dirname(path), { recursive: true });
+	await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }
 
 /** Anchor exact OpenRouter patterns so one scoped model matches its variants. */

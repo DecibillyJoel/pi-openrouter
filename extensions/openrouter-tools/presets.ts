@@ -27,6 +27,7 @@ function presetSignature(entry: PresetVirtualModel): string {
 		entry.contextWindow,
 		entry.maxTokens,
 		entry.input,
+		entry.target,
 	]);
 }
 

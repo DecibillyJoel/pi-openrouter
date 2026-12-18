@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
 	anchorEnabledModels,
 	applyModelSettings,
+	BASE_URL,
 	DEFAULT_CONFIG,
 	formatRoutingFieldValue,
 	isValidPresetName,
+	loadConfigSync,
 	LOCAL_PRESET_PROVIDER,
 	localPresetRequestModel,
 	localPresetTargets,
@@ -22,6 +27,8 @@ import {
 	parseRoutingFieldValue,
 	reapplyStoredModels,
 	resolveRequestModel,
+	saveConfig,
+	settingsPath,
 	resolveSuffix,
 	serviceTierFor,
 	routingFor,
@@ -442,6 +449,9 @@ test("localPresetVirtualModels maps each preset to a virtual model and a target"
 	const missing = virtuals.find((entry) => entry.id === "@pi-preset/missing")!;
 	assert.equal(missing.target.id, "@pi-preset/missing");
 	assert.equal((missing.target as Record<string, any>).requestModelId, "vendor/absent");
+	assert.equal((missing.target as Record<string, any>).provider, "openrouter");
+	assert.equal((missing.target as Record<string, any>).api, "openai-completions");
+	assert.equal((missing.target as Record<string, any>).baseUrl, BASE_URL);
 	assert.equal(missing.thinkingLevels.length, 1);
 	assert.equal(missing.contextWindow, 128000);
 	const targets = localPresetTargets(catalog as never, config);
@@ -629,7 +639,35 @@ test("applyModelSettings writes strict mode from the global value", () => {
 	const off = applyModelSettings(model, { ...DEFAULT_CONFIG, strictTools: false });
 	assert.equal((off.compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
 	const dflt = applyModelSettings(model, DEFAULT_CONFIG);
-	assert.equal((dflt.compat as { supportsStrictMode?: boolean }).supportsStrictMode, true);
+	assert.equal((dflt.compat as { supportsStrictMode?: boolean }).supportsStrictMode, undefined);
+});
+
+test("reapplyStoredModels clears a stale strict mode after the global value resets", () => {
+	const stored = {
+		id: "vendor/model",
+		compat: { supportsStrictMode: true, thinkingFormat: "openrouter" },
+	} as never;
+	const models = reapplyStoredModels([stored], DEFAULT_CONFIG);
+	const compat = (models[0] as { compat?: Record<string, unknown> }).compat;
+	assert.equal(compat?.supportsStrictMode, undefined);
+	assert.equal(compat?.thinkingFormat, "openrouter");
+});
+
+test("settingsPath resolves PI_CODING_AGENT_DIR on each call", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-openrouter-config-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	try {
+		process.env.PI_CODING_AGENT_DIR = dir;
+		assert.equal(settingsPath(), join(dir, "settings.json"));
+		await saveConfig(normalizeConfig({ serviceTier: "priority" }));
+		const saved = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+		assert.equal(saved.openrouter.serviceTier, "priority");
+		assert.equal(loadConfigSync().serviceTier, "priority");
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("a local preset strict value beats the model and global values", () => {

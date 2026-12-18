@@ -3,8 +3,6 @@
  * the credential that the harness already stores.
  */
 import { readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createOpenRouterProvider } from "./catalog.js";
@@ -21,6 +19,7 @@ import {
 	normalizeRouting,
 	normalizeSuffix,
 	saveConfig,
+	settingsPath,
 	syncLocalPresetPatterns,
 	type OpenRouterConfig,
 	type ServiceTier,
@@ -84,7 +83,7 @@ export default function (pi: ExtensionAPI) {
 			// A failed refresh keeps the stored catalog. The guards still work with it.
 		}
 		try {
-			const path = join(homedir(), ".pi", "agent", "settings.json");
+			const path = settingsPath();
 			const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
 			if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
 			const settings = parsed as Record<string, unknown>;

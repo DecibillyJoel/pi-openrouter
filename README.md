@@ -195,7 +195,7 @@ On session start the extension runs a forced refresh of the OpenRouter catalog. 
 
 The tool prints the answer as JSON. An empty answer prints `(empty response body)`. A failed answer prints the status code and the answer text. The tool does not retry.
 
-The key comes from the `openrouter` provider in pi's model registry. The timeout is 90 seconds.
+The key comes from the `openrouter` provider in pi's model registry. When that key is absent, the tool reads `OPENROUTER_API_KEY` from the environment. When that variable is absent, the tool reads `OPENROUTER_API_KEY` from `~/.pi/agent/api.env`. The timeout is 90 seconds.
 
 ## Behaviour notes
 
