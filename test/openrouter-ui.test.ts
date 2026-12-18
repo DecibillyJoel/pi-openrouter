@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 registerHooks({
@@ -74,7 +77,7 @@ test("editRouting sets an enum field from a select list", async () => {
 });
 
 test("editRouting keeps a boolean field when the select list is cancelled", async () => {
-	const ctx = makeUiCtx(["allow_fallbacks: true"], []);
+	const ctx = makeUiCtx(["allow_fallbacks: true", undefined, "Back"], []);
 	const result = await editRouting(ctx as any, "Routing", { allow_fallbacks: true }, false);
 	assert.deepEqual(result, { allow_fallbacks: true });
 });
@@ -102,9 +105,15 @@ test("editRouting warns on an invalid max_price number and stays in the sub-menu
 });
 
 test("editRouting discards a max_price draft on escape", async () => {
-	const ctx = makeUiCtx(["max_price: (unset)", "prompt: (unset)"], ["0.4"]);
+	const ctx = makeUiCtx(["max_price: (unset)", "prompt: (unset)", undefined, "Back"], ["0.4"]);
 	const result = await editRouting(ctx as any, "Routing", {}, false);
 	assert.deepEqual(result, {});
+});
+
+test("editRouting returns undefined when the top-level list is cancelled", async () => {
+	const ctx = makeUiCtx(["max_price: (unset)", "prompt: (unset)", "Back"], ["0.4"]);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.equal(result, undefined);
 });
 
 test("editRouting offers Removed (null) for max_price when allowNull is true", async () => {
@@ -240,6 +249,100 @@ test("editRoutingMap Add keeps the existing entry fields", async () => {
 		"openrouter/vendor/model": { sort: "throughput" },
 	});
 	assert.deepEqual(result["openrouter/vendor/model"], { sort: "throughput", max_price: { prompt: 0.3 } });
+});
+
+test("editRoutingMap discards pending edits on escape", async () => {
+	const selects = [
+		"openrouter/vendor/model",
+		"Edit",
+		"max_price: (unset)",
+		"prompt: (unset)",
+		"Back",
+		undefined,
+		"Back",
+	];
+	const ctx = makeUiCtx(selects, ["0.4"]);
+	const result = await editRoutingMap(ctx as any, "Per-model routing", {
+		"openrouter/vendor/model": { sort: "throughput" },
+	});
+	assert.deepEqual(result["openrouter/vendor/model"], { sort: "throughput" });
+});
+
+test("editRoutingMap Add discards pending edits on escape", async () => {
+	const selects = [
+		"Add…",
+		"vendor/model",
+		"max_price: (unset)",
+		"prompt: (unset)",
+		"Back",
+		undefined,
+		"Back",
+	];
+	const ctx = makeUiCtx(selects, ["0.4"]);
+	const result = await editRoutingMap(ctx as any, "Per-model routing", {});
+	assert.deepEqual(result, {});
+});
+
+test("editLocalPreset discards pending routing edits on escape", async () => {
+	const selects = [
+		"Routing fields: sort=throughput",
+		"max_price: (unset)",
+		"prompt: (unset)",
+		"Back",
+		undefined,
+		"Back",
+	];
+	const ctx = makeUiCtx(selects, ["0.4"]);
+	const result = await editLocalPreset(ctx as any, "Local presets", "fast", {
+		model: "vendor/model",
+		routing: { sort: "throughput" },
+	});
+	assert.deepEqual(result, { model: "vendor/model", routing: { sort: "throughput" } });
+});
+
+test("the global routing row discards pending edits on escape", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-openrouter-ui-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		writeFileSync(
+			join(dir, "settings.json"),
+			JSON.stringify({ openrouter: { routing: { sort: "throughput" } } }),
+		);
+		const selects = [
+			"Routing fields (1)",
+			"max_price: (unset)",
+			"prompt: (unset)",
+			"Back",
+			undefined,
+			"Done",
+		];
+		const ctx: any = makeUiCtx(selects, ["0.4"]);
+		ctx.hasUI = true;
+		let refreshCalls = 0;
+		ctx.modelRegistry.refresh = async () => {
+			refreshCalls++;
+			return { errors: new Map() };
+		};
+		const { default: register } = await import("../extensions/openrouter-tools/index.ts");
+		const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
+		register({
+			registerTool: () => {},
+			registerProvider: () => {},
+			registerCommand: (name: string, options: any) => {
+				commands[name] = options;
+			},
+			on: () => {},
+		} as any);
+		await commands.openrouter.handler("", ctx);
+		assert.equal(refreshCalls, 0);
+		const saved = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+		assert.deepEqual(saved.openrouter.routing, { sort: "throughput" });
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("editLocalPreset edits suffix, tier, and routing rows", async () => {
@@ -452,7 +555,7 @@ test("the routing rows show the new value after a field edit", async () => {
 		offered,
 	);
 	const result = await editRouting(ctx, "Routing", {}, false);
-	assert.equal(result.max_price, undefined);
+	assert.equal(result?.max_price, undefined);
 	assert.ok(
 		offered.some((options) => options.includes("allow_fallbacks: true")),
 		"the row list shows the edited field value",

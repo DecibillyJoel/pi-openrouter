@@ -44,10 +44,13 @@ async function withFetch(
 	}
 }
 
-function networkContext(publish?: (publication: { update?: () => void }) => Promise<boolean>) {
+function networkContext(
+	publish?: (publication: { update?: () => void }) => Promise<boolean>,
+	stored: unknown[] = [],
+) {
 	return {
 		allowNetwork: true,
-		stored: { models: [] },
+		stored: { models: stored },
 		publish:
 			publish ??
 			(async (publication: { update?: () => void }) => {
@@ -271,4 +274,42 @@ test("a failed presets list keeps the previous preset models", async () => {
 	);
 	chatIds = (provider.getModels() as unknown as Record<string, any>[]).map((model) => model.id);
 	assert.ok(chatIds.includes("@preset/old"));
+});
+
+test("a failed preset detail request keeps stored preset metadata", async () => {
+	const storedPreset = {
+		id: "@preset/kept",
+		name: "Kept",
+		type: "chat",
+		provider: "openrouter",
+		api: "openai-completions",
+		baseUrl: "https://openrouter.ai/api/v1",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
+		contextWindow: 640000,
+		maxTokens: 32000,
+	};
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return new Response("", { status: 404 });
+			if (url.includes("/models?output_modalities=decisions")) return jsonResponse({ data: [] });
+			if (url.endsWith("/presets")) return jsonResponse({ data: [{ slug: "kept", name: "Kept" }] });
+			if (url.endsWith("/presets/kept")) return new Response("boom", { status: 500 });
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext(undefined, [storedPreset]));
+		},
+	);
+	const kept = (provider.getModels() as unknown as Array<Record<string, any>>).find(
+		(model) => model.id === "@preset/kept",
+	);
+	assert.ok(kept, "the stored preset remains in the catalog");
+	assert.equal(kept.contextWindow, storedPreset.contextWindow);
+	assert.equal(kept.maxTokens, storedPreset.maxTokens);
+	assert.deepEqual(kept.input, storedPreset.input);
+	assert.equal(kept.reasoning, true);
+	assert.deepEqual(kept.cost, storedPreset.cost);
 });

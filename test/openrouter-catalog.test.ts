@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -225,4 +226,31 @@ test("a stored classifier survives the offline refresh", async () => {
 	} as never);
 	const ids = ((provider.getAllModels?.() ?? provider.getModels()) as any[]).map((model) => model.id);
 	assert.ok(ids.includes("google/gemini-decision-2"), "stored classifier is in getAllModels after an offline refresh");
+});
+
+test("an offline refresh with no stored models keeps the seeded chat catalog", async () => {
+	const { createOpenRouterProvider } = await import("../extensions/openrouter-tools/catalog.ts");
+	const builtin = builtinProviders().find((entry) => entry.id === "openrouter");
+	const expectedId = ((builtin?.getModels() ?? []) as Array<{ id: string }>)[0]?.id;
+	assert.ok(expectedId, "the built-in OpenRouter catalog has a chat model");
+	const provider = createOpenRouterProvider();
+	let persistedModels: Array<{ id: string }> = [];
+	await provider.refreshModels!({
+		allowNetwork: false,
+		publish: async (publication: { persist?: { models?: unknown[] }; update?: () => void }) => {
+			persistedModels = (publication.persist?.models ?? []) as Array<{ id: string }>;
+			publication.update?.();
+			return true;
+		},
+		credential: undefined,
+		force: undefined,
+		signal: undefined,
+		baseUrl: undefined,
+	} as never);
+	const ids = (provider.getModels() as unknown as Array<{ id: string }>).map((model) => model.id);
+	assert.ok(ids.includes(expectedId), "the seeded chat model remains in the catalog");
+	assert.ok(
+		persistedModels.some((model) => model.id === expectedId),
+		"the published store keeps the seeded chat models",
+	);
 });

@@ -1036,7 +1036,7 @@ export function syncLocalPresetPatterns(patterns: unknown, names: readonly strin
 		if (prefix !== undefined && typeof pattern === "string") {
 			const rest = pattern.slice(prefix.length);
 			const exact = rest.endsWith("{,:*}") ? rest.slice(0, -"{,:*}".length) : rest;
-			if (exact !== "*" && !known.has(exact)) {
+			if (!/[*?[\]{}]/.test(exact) && !known.has(exact)) {
 				changed++;
 				continue;
 			}

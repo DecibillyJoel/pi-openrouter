@@ -147,7 +147,7 @@ Example preset:
 
 A preset name is non-empty and contains no whitespace and no `/`. The target picker skips `@preset/` and `@pi-preset/` ids.
 
-The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter-presets/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. It also rewrites an earlier `openrouter/@pi-preset/<name>` pattern to the new provider. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. A broad glob stays unchanged.
+The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter-presets/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. It also rewrites an earlier `openrouter/@pi-preset/<name>` pattern to the new provider. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. The extension keeps a pattern that contains glob characters.
 
 The extension registers one virtual model for each preset on load, on each catalog refresh, on each settings save and on session start. The virtual model routes to a hidden target entry on the `openrouter` provider. That target entry carries the preset suffix, service tier, routing fields and strict tool value, and the picker hides it. The context window, max tokens, input kinds and thinking levels come from the target entry in the live catalog. The extension registers the virtual model again when those values change, and skips the registration when they stay the same. The model list and the session records keep the `@pi-preset/<name>` id, so a resumed session restores the preset itself. A session that recorded the old `openrouter/@pi-preset/<name>` id warns once on resume and falls back to the default model.
 
@@ -173,9 +173,9 @@ The extension refreshes the OpenRouter catalog through the provider wrapper. It 
 
 The answer fills the context window, the max tokens and the price per million tokens. A `401`, `403` or `404` answer falls back to the full catalog.
 
-Then the extension fetches `GET /presets` and `GET /presets/<slug>`. Each preset becomes a model with the id `@preset/<slug>`. When the source model is missing, the preset has 128 000 context, 8 192 max tokens and zero cost.
+Then the extension fetches `GET /presets` and `GET /presets/<slug>`. Each preset becomes a model with the id `@preset/<slug>`. When the source model is missing, the preset has 128 000 context, 8 192 max tokens and zero cost. If the detail request fails, the extension keeps the stored preset model.
 
-The extension keeps a stored model that the live catalog lacks. Without a network, the extension applies the settings to the stored models. Non-chat models pass through unchanged. At startup, the provider exposes the stored chat models and classifiers before the first refresh.
+The extension keeps a stored model that the live catalog lacks. Without a network, the extension applies the settings to the stored models. When no stored chat model exists, the extension keeps the seeded chat catalog. Non-chat models pass through unchanged. At startup, the provider exposes the stored chat models and classifiers before the first refresh.
 
 The extension also fetches `GET /models?output_modalities=decisions` with the same key. That route is the documented Decisions model list. Each answer row becomes a classifier entry with `type: "classifier"`, the price per million input tokens, the context window and the input modalities.
 

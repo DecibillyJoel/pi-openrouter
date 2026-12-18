@@ -516,7 +516,7 @@ export async function editRouting(
 	title: string,
 	entry: ModelRoutingConfig,
 	allowNull: boolean,
-): Promise<ModelRoutingConfig> {
+): Promise<ModelRoutingConfig | undefined> {
 	const next: Record<string, RoutingValue | null> = { ...entry };
 	const backValue = "__routing_done__";
 	while (true) {
@@ -534,7 +534,8 @@ export async function editRouting(
 			{ value: backValue, label: "Back", detail: "close this list" },
 		];
 		const choice = await searchableList(ctx, title, rows);
-		if (choice === undefined || choice === backValue) return next as ModelRoutingConfig;
+		if (choice === undefined) return undefined;
+		if (choice === backValue) return next as ModelRoutingConfig;
 		const field = choice as RoutingField;
 		const result = await editRoutingField(ctx, field, next[field], allowNull);
 		if (result.action === "cancel") continue;
@@ -569,7 +570,7 @@ export async function editRoutingMap(
 			if (!modelId) continue;
 			const key = modelId.startsWith(`${PROVIDER}/`) ? modelId : `${PROVIDER}/${modelId}`;
 			const routing = await editRouting(ctx, title, map[key] ?? {}, true);
-			if (Object.keys(routing).length === 0) continue;
+			if (routing === undefined || Object.keys(routing).length === 0) continue;
 			map[key] = routing;
 			continue;
 		}
@@ -580,6 +581,7 @@ export async function editRoutingMap(
 			continue;
 		}
 		const routing = await editRouting(ctx, title, map[choice] ?? {}, true);
+		if (routing === undefined) continue;
 		if (Object.keys(routing).length === 0) delete map[choice];
 		else map[choice] = routing;
 	}
@@ -675,6 +677,7 @@ export async function editLocalPreset(
 		}
 		if (choice === "routing") {
 			const edited = await editRouting(ctx, `Routing fields: ${name}`, current.routing ?? {}, true);
+			if (edited === undefined) continue;
 			if (Object.keys(edited).length > 0) current.routing = edited;
 			else delete current.routing;
 			continue;

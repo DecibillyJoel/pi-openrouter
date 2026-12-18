@@ -553,7 +553,8 @@ test("normalizeLocalPresets keeps explicit auto tier and drops empty or invalid 
 		},
 	];
 	const forced = localPresetVirtualModels(catalog as never, config).find((entry) => entry.id === "@pi-preset/forced")!;
-	assert.equal(forced.samplingParams?.service_tier, undefined);
+	const forcedTarget = forced.target as Record<string, any>;
+	assert.equal(forcedTarget.samplingParams?.service_tier, undefined);
 });
 
 test("synthesizeModels leaves the source catalog unchanged", () => {
@@ -589,12 +590,33 @@ test("syncLocalPresetPatterns handles names with glob characters", () => {
 	const [added, addCount] = syncLocalPresetPatterns([], ["a*b"]);
 	assert.equal(addCount, 1);
 	assert.deepEqual(added, ["openrouter-presets/@pi-preset/a*b{,:*}"]);
-	const [removed, removeCount] = syncLocalPresetPatterns(
+	const [kept, keepCount] = syncLocalPresetPatterns(
 		["openrouter-presets/@pi-preset/a*b", "openrouter-presets/@pi-preset/a*b{,:*}"],
 		[],
 	);
-	assert.equal(removeCount, 2);
-	assert.deepEqual(removed, []);
+	assert.equal(keepCount, 0);
+	assert.deepEqual(kept, [
+		"openrouter-presets/@pi-preset/a*b",
+		"openrouter-presets/@pi-preset/a*b{,:*}",
+	]);
+});
+
+test("syncLocalPresetPatterns preserves wildcard patterns for unknown presets", () => {
+	const patterns = [
+		"openrouter-presets/@pi-preset/foo*",
+		"openrouter-presets/@pi-preset/bar?",
+		"openrouter-presets/@pi-preset/[ab]",
+		"openrouter-presets/@pi-preset/gone",
+		"openrouter-presets/@pi-preset/gone{,:*}",
+	];
+	const [next, changed] = syncLocalPresetPatterns(patterns, ["keep"]);
+	assert.equal(changed, 3);
+	assert.deepEqual(next, [
+		"openrouter-presets/@pi-preset/foo*",
+		"openrouter-presets/@pi-preset/bar?",
+		"openrouter-presets/@pi-preset/[ab]",
+		"openrouter-presets/@pi-preset/keep{,:*}",
+	]);
 });
 
 test("resolveRequestModel rewrites local preset ids", () => {

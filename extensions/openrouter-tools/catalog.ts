@@ -10,6 +10,7 @@ import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import {
 	BASE_URL,
+	LOCAL_PRESET_PREFIX,
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
 	loadConfig,
@@ -19,6 +20,7 @@ import {
 	offlineModels,
 	parsePresetDetail,
 	parsePresetList,
+	reapplyStoredModels,
 	resolveRequestModel,
 	settingsPath,
 	synthesizeModels,
@@ -277,17 +279,39 @@ export function createOpenRouterProvider(): Provider {
 				const storedChat = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
 				const withStored = mergeStoredChatModels(catalog as unknown as ProviderModelConfig[], storedChat);
 				const merged = mergeStoredChatModels(withStored, currentChat);
-				synthesized = synthesizeModels(merged, presets, config);
+				const storedPresetSources = new Map<string, ProviderModelConfig>();
+				for (const model of [...storedChat, ...currentChat]) {
+					if (model.id.startsWith("@preset/") && !storedPresetSources.has(model.id)) {
+						storedPresetSources.set(model.id, model);
+					}
+				}
+				const storedPresetById = new Map(
+					reapplyStoredModels([...storedPresetSources.values()], config).map((model) => [model.id, model]),
+				);
+				const presetsById = new Map(
+					presets.filter((preset) => preset.slug).map((preset) => [`@preset/${preset.slug}`, preset]),
+				);
+				synthesized = synthesizeModels(merged, presets, config).map((model) => {
+					if (!model.id.startsWith("@preset/")) return model;
+					if (presetsById.get(model.id)?.modelId) return model;
+					return storedPresetById.get(model.id) ?? model;
+				});
 			} else {
 				const stored = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
-				const presetModels = stored.filter((model) => model.id.startsWith("@preset/"));
+				const storedChat = stored.filter((model) => {
+					if (model.id.startsWith("@preset/") || model.id.startsWith(LOCAL_PRESET_PREFIX)) return false;
+					const type = (model as { type?: string }).type;
+					return !type || type === "chat";
+				});
+				const source = storedChat.length > 0 ? stored : [...stored, ...currentChat];
+				const presetModels = source.filter((model) => model.id.startsWith("@preset/"));
 				if (nextPresets === undefined && presetModels.length) {
 					nextPresets = presetModels.map((model) => ({
 						slug: model.id.slice("@preset/".length),
 						name: model.name,
 					}));
 				}
-				synthesized = offlineModels(stored, nextPresets ?? [], config);
+				synthesized = offlineModels(source, nextPresets ?? [], config);
 			}
 
 			const chat = synthesized.map((model) => {

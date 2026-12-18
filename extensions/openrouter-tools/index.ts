@@ -223,6 +223,7 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 		}
 		if (choice === "routing") {
 			const next = await editRouting(ctx, "Routing", config.routing, false);
+			if (next === undefined) continue;
 			config = { ...config, routing: normalizeRouting(next) };
 			await saveConfig(config);
 			syncVirtualPresets(config);
