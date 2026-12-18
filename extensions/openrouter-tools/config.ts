@@ -678,7 +678,9 @@ function localPresetModel(
 					provider: PROVIDER,
 					api: "openai-completions",
 					baseUrl: BASE_URL,
-					reasoning: false,
+					// The model is unknown until the catalog refresh lands, so keep the
+					// thinking levels open and let the live catalog narrow them.
+					reasoning: true,
 					input: ["text"],
 					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 					contextWindow: 128000,

@@ -452,7 +452,7 @@ test("localPresetVirtualModels maps each preset to a virtual model and a target"
 	assert.equal((missing.target as Record<string, any>).provider, "openrouter");
 	assert.equal((missing.target as Record<string, any>).api, "openai-completions");
 	assert.equal((missing.target as Record<string, any>).baseUrl, BASE_URL);
-	assert.equal(missing.thinkingLevels.length, 1);
+	assert.equal(missing.thinkingLevels.includes("high"), true);
 	assert.equal(missing.contextWindow, 128000);
 	const targets = localPresetTargets(catalog as never, config);
 	assert.equal(targets.get("@pi-preset/fast")?.id, "@pi-preset/fast");
