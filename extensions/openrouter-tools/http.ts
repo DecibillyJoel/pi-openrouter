@@ -66,6 +66,15 @@ export function resolveApiKey(): string | undefined {
 	return undefined;
 }
 
+function resolveRequestUrl(baseUrl: string, path: string): string {
+	const base = new URL(baseUrl);
+	const url = new URL(`${baseUrl.replace(/\/+$/, "")}${apiPath(path)}`);
+	if (url.origin !== base.origin || !url.pathname.startsWith("/api/v1/")) {
+		throw new Error(`OpenRouter path "${path}" must stay under ${base.origin}/api/v1/.`);
+	}
+	return url.toString();
+}
+
 /** Send one request and return its JSON body. */
 export async function requestJson<T>(method: HttpMethod, path: string, options: RequestOptions): Promise<T> {
 	if (method === "GET" && options.body !== undefined) {
@@ -80,7 +89,7 @@ export async function requestJson<T>(method: HttpMethod, path: string, options: 
 		accept: "application/json",
 	};
 	if (options.body !== undefined) headers["content-type"] = "application/json";
-	const response = await fetch(`${options.baseUrl}${apiPath(path)}`, {
+	const response = await fetch(resolveRequestUrl(options.baseUrl, path), {
 		method,
 		headers,
 		body: options.body === undefined ? undefined : JSON.stringify(options.body),

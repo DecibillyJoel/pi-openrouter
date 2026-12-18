@@ -68,6 +68,26 @@ function refreshContext(stored: unknown[], publish: (publication: { update?: () 
 	} as never;
 }
 
+test("bindVirtualPresets registers from the supplied catalog", async () => {
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({ openrouter: { localPresets: { bound: { model: baseModel.id } } } }),
+	);
+	const presets = await import("../extensions/openrouter-tools/presets.ts");
+	const registered = new Map<string, Record<string, any>>();
+	presets.bindVirtualPresets(
+		{
+			registerVirtualModel: (definition: Record<string, unknown>) =>
+				registered.set(String(definition.id), definition as Record<string, any>),
+			unregisterVirtualModel: () => {},
+		} as never,
+		[baseModel] as never,
+	);
+	const entry = registered.get("@pi-preset/bound");
+	assert.ok(entry);
+	assert.equal(entry.contextWindow, baseModel.contextWindow);
+});
+
 test("virtual preset targets resolve before the first refresh", async () => {
 	writeSettings(defaultPreset);
 	const presets = await import("../extensions/openrouter-tools/presets.ts");
@@ -172,4 +192,38 @@ test("a superseded refresh leaves catalog state and virtual presets unchanged", 
 	const route = registered.get("@pi-preset/fast")?.route({ thinkingLevel: "high" });
 	assert.equal(route?.model.requestModelId, "deepseek/deepseek-v4.1-flash-1214:nitro");
 	assert.equal(route?.model.samplingParams.service_tier, "ultrafast");
+});
+
+test("virtual presets sync after the publish update finishes", async () => {
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":nitro" } } } }),
+	);
+	const presets = await import("../extensions/openrouter-tools/presets.ts");
+	const { createOpenRouterProvider } = await import("../extensions/openrouter-tools/catalog.ts");
+	const registered = new Map<string, Record<string, any>>();
+	presets.bindVirtualPresets(
+		{
+			registerVirtualModel: (definition: Record<string, unknown>) =>
+				registered.set(String(definition.id), definition as Record<string, any>),
+			unregisterVirtualModel: () => {},
+		} as never,
+		[baseModel] as never,
+	);
+	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:nitro`);
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":floor" } } } }),
+	);
+	const provider = createOpenRouterProvider();
+	let routeDuringUpdate: string | undefined;
+	await provider.refreshModels!(
+		refreshContext([baseModel], async (publication) => {
+			publication.update?.();
+			routeDuringUpdate = registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId;
+			return true;
+		}),
+	);
+	assert.equal(routeDuringUpdate, `${baseModel.id}:nitro`);
+	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:floor`);
 });

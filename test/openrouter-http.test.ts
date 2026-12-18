@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+const { requestJson } = await import("../extensions/openrouter-tools/http.ts");
+
+const options = {
+	baseUrl: "https://openrouter.ai/api/v1",
+	timeoutMs: 1000,
+	key: "test-key",
+};
+
+test("requestJson sends a route under /api/v1 with the key", async () => {
+	const calls: Array<{ url: string; auth: string | null }> = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (url: unknown, init: unknown) => {
+		const request = init as { headers: Record<string, string> };
+		calls.push({ url: String(url), auth: request.headers.authorization });
+		return new Response(JSON.stringify({ data: [] }), { status: 200 });
+	}) as typeof fetch;
+	try {
+		const result = await requestJson<{ data: unknown[] }>("GET", "models", options);
+		assert.deepEqual(result, { data: [] });
+		assert.deepEqual(calls, [{ url: "https://openrouter.ai/api/v1/models", auth: "Bearer test-key" }]);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
+test("requestJson rejects a path that escapes /api/v1", async () => {
+	const calls: string[] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (url: unknown) => {
+		calls.push(String(url));
+		return new Response("{}", { status: 200 });
+	}) as typeof fetch;
+	try {
+		for (const path of ["../admin", "/../../admin", "models/../../other", "%2e%2e/admin"]) {
+			await assert.rejects(requestJson("GET", path, options), /must stay under/);
+		}
+		assert.deepEqual(calls, []);
+	} finally {
+		globalThis.fetch = original;
+	}
+});

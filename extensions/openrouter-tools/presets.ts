@@ -67,10 +67,10 @@ export function syncVirtualPresets(config?: OpenRouterConfig, catalog?: readonly
 	}
 }
 
-/** Keep the extension API and register the virtual models for the current settings. */
-export function bindVirtualPresets(pi: ExtensionAPI): void {
+/** Keep the extension API and register the virtual models for the current catalog. */
+export function bindVirtualPresets(pi: ExtensionAPI, catalog?: readonly ProviderModelConfig[]): void {
 	host = pi;
-	syncVirtualPresets();
+	if (catalog) syncVirtualPresets(undefined, catalog);
 }
 
 function registerVirtualPreset(api: ExtensionAPI, entry: PresetVirtualModel): void {

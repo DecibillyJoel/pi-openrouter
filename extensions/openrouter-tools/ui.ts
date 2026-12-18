@@ -27,6 +27,7 @@ import {
 	ROUTING_SUFFIXES,
 	SERVICE_TIERS,
 	SORT_VALUES,
+	configKeyVariants,
 	formatRoutingFieldValue,
 	isValidPresetName,
 	normalizeSuffix,
@@ -253,6 +254,14 @@ async function pickValue(
 	return picked;
 }
 
+function configMapKey(map: Record<string, unknown>, modelId: string): string {
+	const bare = modelId.startsWith(`${PROVIDER}/`) ? modelId.slice(PROVIDER.length + 1) : modelId;
+	for (const variant of configKeyVariants(stripRoutingSuffixes(bare))) {
+		if (variant in map) return variant;
+	}
+	return modelId.startsWith(`${PROVIDER}/`) ? modelId : `${PROVIDER}/${modelId}`;
+}
+
 /**
  * Edit a model-to-value map. The editor lists entries and offers Add, Edit,
  * Remove, and Back. An empty picked value removes the entry. A blank custom
@@ -282,7 +291,7 @@ export async function editStringMap(
 		if (choice === addValue) {
 			const modelId = await selectCanonicalModel(ctx, "Select OpenRouter model");
 			if (!modelId) continue;
-			const key = modelId.startsWith(`${PROVIDER}/`) ? modelId : `${PROVIDER}/${modelId}`;
+			const key = configMapKey(map, modelId);
 			const rowsForKey = await valueRowFactory(key);
 			const value = await pickValue(ctx, key, rowsForKey, title);
 			if (value === undefined) continue;
@@ -568,7 +577,7 @@ export async function editRoutingMap(
 		if (choice === addValue) {
 			const modelId = await selectCanonicalModel(ctx, "Select OpenRouter model");
 			if (!modelId) continue;
-			const key = modelId.startsWith(`${PROVIDER}/`) ? modelId : `${PROVIDER}/${modelId}`;
+			const key = configMapKey(map, modelId);
 			const routing = await editRouting(ctx, title, map[key] ?? {}, true);
 			if (routing === undefined || Object.keys(routing).length === 0) continue;
 			map[key] = routing;

@@ -67,6 +67,9 @@ test("session start keeps live preset metadata after the refresh", async () => {
 	} as never);
 	assert.ok(provider);
 	assert.ok(sessionStart);
+	const bound = registered.get("@pi-preset/fast");
+	assert.ok(bound, "the virtual preset is registered at bind time");
+	assert.equal(bound.contextWindow, storedModel.contextWindow);
 	await sessionStart(
 		{},
 		{

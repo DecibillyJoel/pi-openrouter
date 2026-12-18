@@ -215,6 +215,52 @@ test("a stored chat-only model remains when the account list is unavailable", as
 	assert.deepEqual(kept.cost, storedChat.cost);
 });
 
+test("a successful account list does not resurrect stored or static chat models", async () => {
+	const storedHidden = {
+		id: "vendor/stored-hidden",
+		name: "Stored Hidden",
+		type: "chat",
+		provider: "openrouter",
+		api: "openai-completions",
+		baseUrl: "https://openrouter.ai/api/v1",
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 128000,
+		maxTokens: 8192,
+	};
+	const builtin = builtinProviders().find((entry) => entry.id === "openrouter");
+	const staticId = ((builtin?.getModels() ?? []) as Array<{ id: string }>)[0]?.id;
+	assert.ok(staticId);
+	let persisted: Array<{ id: string }> = [];
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return jsonResponse({ data: [chatRow("vendor/allowed-only")] });
+			if (url.includes("/models?output_modalities=decisions")) return jsonResponse({ data: [] });
+			if (url.endsWith("/images/models")) return jsonResponse({ data: [] });
+			if (url.endsWith("/presets")) return jsonResponse({ data: [] });
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(
+				networkContext(async (publication: { persist?: { models?: unknown[] }; update?: () => void }) => {
+					persisted = (publication.persist?.models ?? []) as Array<{ id: string }>;
+					publication.update?.();
+					return true;
+				}, [storedHidden]),
+			);
+		},
+	);
+	const ids = (provider.getModels() as unknown as Array<{ id: string }>).map((model) => model.id);
+	const persistedIds = persisted.map((model) => model.id);
+	assert.ok(ids.includes("vendor/allowed-only"));
+	assert.equal(ids.includes("vendor/stored-hidden"), false);
+	assert.equal(ids.includes(staticId), false);
+	assert.equal(persistedIds.includes("vendor/stored-hidden"), false);
+	assert.equal(persistedIds.includes(staticId), false);
+});
+
 test("fetchPresets keeps a summary when its detail request fails", async () => {
 	let result;
 	await withFetch(

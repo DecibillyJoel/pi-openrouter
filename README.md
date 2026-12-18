@@ -149,7 +149,7 @@ A preset name is non-empty and contains no whitespace and no `/`. The target pic
 
 The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter-presets/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. It also rewrites an earlier `openrouter/@pi-preset/<name>` pattern to the new provider. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. The extension keeps a pattern that contains glob characters.
 
-The extension registers one virtual model for each preset on load, on each catalog refresh, on each settings save and on session start. The virtual model routes to a hidden target entry on the `openrouter` provider. That target entry carries the preset suffix, service tier, routing fields and strict tool value, and the picker hides it. The context window, max tokens, input kinds and thinking levels come from the target entry in the live catalog. The extension registers the virtual model again when those values change, and skips the registration when they stay the same. The model list and the session records keep the `@pi-preset/<name>` id, so a resumed session restores the preset itself. A session that recorded the old `openrouter/@pi-preset/<name>` id warns once on resume and falls back to the default model.
+The extension registers one virtual model for each preset on load, after each catalog refresh, after each settings refresh and on session start. The virtual model routes to a hidden target entry on the `openrouter` provider. That target entry carries the preset suffix, service tier, routing fields and strict tool value, and the picker hides it. The context window, max tokens, input kinds and thinking levels come from the target entry in the live catalog. The extension registers the virtual model again when those values change, and skips the registration when they stay the same. The model list and the session records keep the `@pi-preset/<name>` id, so a resumed session restores the preset itself. A session that recorded the old `openrouter/@pi-preset/<name>` id warns once on resume and falls back to the default model.
 
 ## Strict tools
 
@@ -171,11 +171,11 @@ The `Strict tools` menu row sets the global value. The `Per-model strict tools` 
 
 The extension refreshes the OpenRouter catalog through the provider wrapper. It fetches `GET /models/user` with your account key. That route lists the chat models your account can use.
 
-The live chat list unions with the static chat entries in the pi-ai catalog. A live-only chat model becomes a catalog entry, and a live chat entry wins on the same id. The answer fills the context window, the max tokens and the price per million tokens. A `401`, `403` or `404` answer falls back to the full catalog.
+When that request succeeds, the extension keeps only the chat models that the account can use. A live-only chat model becomes a catalog entry, and a live chat entry wins on the same id. The answer fills the context window, the max tokens and the price per million tokens. When the request returns `401`, `403` or `404`, or when no key exists, the extension keeps the full catalog and joins the stored chat models.
 
 Then the extension fetches `GET /presets` and `GET /presets/<slug>`. Each preset becomes a model with the id `@preset/<slug>`. When the source model is missing, the preset has 128 000 context, 8 192 max tokens and zero cost. If the detail request fails, the extension keeps the stored preset model.
 
-The extension keeps a stored model that the live catalog lacks. Without a network, the extension applies the settings to the stored models. When no stored chat model exists, the extension keeps the seeded chat catalog. Non-chat models pass through unchanged. At startup, the provider exposes the stored chat models and classifiers before the first refresh.
+When the account list is unavailable, the extension keeps a stored chat model that the live catalog lacks. Without a network, the extension applies the settings to the stored models. When no stored chat model exists, the extension keeps the seeded chat catalog. Non-chat models pass through unchanged. At startup, the provider exposes the stored chat models and classifiers before the first refresh.
 
 The extension also fetches `GET /models?output_modalities=decisions` with the same key. That route is the documented Decisions model list. Each answer row becomes a classifier entry with `type: "classifier"`, the price per million input tokens, the context window and the input modalities.
 
@@ -196,6 +196,8 @@ On session start the extension runs a forced refresh of the OpenRouter catalog. 
 | `method` | `GET` or `POST`. |
 | `path` | The route after `/api/v1`. |
 | `body` | Optional JSON body. A `GET` request has no body. |
+
+The path must stay under `/api/v1`. The tool rejects a path that leaves `/api/v1`.
 
 The tool prints the answer as JSON. An empty answer prints `(empty response body)`. A failed answer prints the status code and the answer text. The tool does not retry.
 

@@ -38,6 +38,7 @@ import { syncVirtualPresets } from "./presets.js";
 let currentChat: ProviderModelConfig[] = [];
 let currentClassifiers: ProviderModelConfig[] = [];
 let currentImages: ProviderModelConfig[] = [];
+let currentStored: ProviderModelConfig[] = [];
 let currentTargetIds = new Set<string>();
 let lastPresets: PresetInfo[] | undefined;
 
@@ -49,17 +50,24 @@ function openrouterProvider(): Provider {
 	return provider as Provider;
 }
 
+interface PersonalizedCatalog {
+	models: readonly unknown[];
+	accountFiltered: boolean;
+}
+
 async function personalizeOpenRouterCatalog(
 	catalog: readonly unknown[],
 	context: RefreshModelsContext,
-): Promise<readonly unknown[]> {
+): Promise<PersonalizedCatalog> {
 	const key = credentialKey(context);
-	if (!key) return catalog;
+	if (!key) return { models: catalog, accountFiltered: false };
 	const response = await fetch(`${(context.baseUrl ?? BASE_URL).replace(/\/+$/, "")}/models/user`, {
 		headers: { accept: "application/json", authorization: `Bearer ${key}` },
 		signal: AbortSignal.any([context.signal, AbortSignal.timeout(OPENROUTER_USER_MODELS_TIMEOUT_MS)]),
 	});
-	if (response.status === 401 || response.status === 403 || response.status === 404) return catalog;
+	if (response.status === 401 || response.status === 403 || response.status === 404) {
+		return { models: catalog, accountFiltered: false };
+	}
 	if (!response.ok) throw new Error(`OpenRouter model list request failed: ${response.status}`);
 	const body: unknown = await response.json();
 	if (typeof body !== "object" || body === null || !("data" in body) || !Array.isArray(body.data)) {
@@ -95,7 +103,7 @@ async function personalizeOpenRouterCatalog(
 		.filter(([id]) => !known.has(id))
 		.map(([, entry]) => chatEntryFromUserModel(entry))
 		.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
-	return [...matched, ...liveOnly];
+	return { models: [...matched, ...liveOnly], accountFiltered: true };
 }
 
 function credentialKey(context: RefreshModelsContext): string | undefined {
@@ -183,6 +191,7 @@ export function createOpenRouterProvider(): Provider {
 		try {
 			const config = loadConfigSync();
 			const stored = storedModelsSync();
+			currentStored = stored;
 			if (currentClassifiers.length === 0) {
 				const storedClassifiers = stored.filter((model) => (model as { type?: string }).type === "classifier");
 				if (storedClassifiers.length > 0) currentClassifiers = storedClassifiers;
@@ -214,8 +223,8 @@ export function createOpenRouterProvider(): Provider {
 			const staticNonChat = nonChatModels() as ProviderModelConfig[];
 			const staticClassifiers = staticNonChat.filter((model) => (model as { type?: string }).type !== "image");
 			return [
-				...classifierModels(staticClassifiers, currentClassifiers, []),
-				...imageModels(staticNonChat, currentImages, []),
+				...classifierModels(staticClassifiers, currentClassifiers, currentStored),
+				...imageModels(staticNonChat, currentImages, currentStored),
 				...currentChat,
 			] as never;
 		},
@@ -252,7 +261,8 @@ export function createOpenRouterProvider(): Provider {
 			let nextPresets = lastPresets;
 
 			if (context.allowNetwork) {
-				const catalog = await personalizeOpenRouterCatalog(base.getModels(), context);
+				const personalized = await personalizeOpenRouterCatalog(base.getModels(), context);
+				const catalog = personalized.models as unknown as ProviderModelConfig[];
 				const decisionModels = await fetchDecisionModels(context);
 				if (decisionModels.length > 0) nextClassifiers = decisionModels;
 				const liveImages = await fetchImageModels(context);
@@ -268,8 +278,13 @@ export function createOpenRouterProvider(): Provider {
 					// Keep the last successful preset list.
 				}
 				const storedChat = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
-				const withStored = mergeStoredChatModels(catalog as unknown as ProviderModelConfig[], storedChat);
-				const merged = mergeStoredChatModels(withStored, currentChat);
+				let merged: ProviderModelConfig[];
+				if (personalized.accountFiltered) {
+					merged = catalog;
+				} else {
+					const withStored = mergeStoredChatModels(catalog, storedChat);
+					merged = mergeStoredChatModels(withStored, currentChat);
+				}
 				const storedPresetSources = new Map<string, ProviderModelConfig>();
 				for (const model of [...storedChat, ...currentChat]) {
 					if (model.id.startsWith("@preset/") && !storedPresetSources.has(model.id)) {
@@ -323,7 +338,7 @@ export function createOpenRouterProvider(): Provider {
 			const images = imageModels(staticNonChat, nextImages, storedAll);
 			const allModels = [...classifiers, ...images, ...visibleChat] as never;
 
-			await context.publish({
+			const accepted = await context.publish({
 				persist: { models: allModels, checkedAt: Date.now() },
 				update: () => {
 					// Keep the hidden targets in the provider catalog so a routed request can
@@ -332,11 +347,12 @@ export function createOpenRouterProvider(): Provider {
 					currentChat = [...visibleChat, ...targets.values()];
 					currentTargetIds = targetIds;
 					currentClassifiers = nextClassifiers;
-					currentImages = nextImages;
+					currentImages = images;
+					currentStored = storedAll;
 					lastPresets = nextPresets;
-					syncVirtualPresets(config, visibleChat);
 				},
 			});
+			if (accepted) syncVirtualPresets(config, visibleChatModels());
 		},
 	};
 

@@ -434,7 +434,7 @@ export function normalizeConfig(raw: unknown): OpenRouterConfig {
 	return config;
 }
 
-function configKeyVariants(canonicalId: string): string[] {
+export function configKeyVariants(canonicalId: string): string[] {
 	const stripped = stripRoutingSuffixes(canonicalId);
 	const withoutFree = stripped.endsWith(":free") ? stripped.slice(0, -":free".length) : stripped;
 	const variants = [canonicalId, stripped, withoutFree, `openrouter/${canonicalId}`, `openrouter/${stripped}`, `openrouter/${withoutFree}`];
@@ -509,9 +509,14 @@ export function resolveSuffix(config: OpenRouterConfig, canonicalId: string, cat
 	return suffix;
 }
 
+function openAiBaseUrl(baseUrl: string): string {
+	const trimmed = baseUrl.replace(/\/+$/, "");
+	return trimmed.endsWith("/api") ? `${trimmed}/v1` : baseUrl;
+}
+
 /** Return a copy of one model with the configured suffix, pin, and tier. */
 export function applyModelSettings<T extends ProviderModelConfig>(model: T, config: OpenRouterConfig, catalogIds?: ReadonlySet<string>, options?: { keepId?: boolean }): T {
-	const source = model as unknown as { id: string; api?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } };
+	const source = model as unknown as { id: string; api?: string; baseUrl?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } };
 	const stripped = stripRoutingSuffixes(source.id);
 	const configId = stripped.endsWith(":free") ? stripped.slice(0, -":free".length) : stripped;
 	let id = source.id;
@@ -520,7 +525,7 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 		if (suffix === ":free" && stripped.endsWith(":free")) suffix = "";
 		id = `${stripped}${suffix}`;
 	}
-	const next: { id: string; api?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id };
+	const next: { id: string; api?: string; baseUrl?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id };
 	const compat: { openRouterRouting?: unknown; [key: string]: unknown } = { ...(source.compat ?? {}) };
 	const routing = routingFor(config, configId);
 	const hasRouting = Object.keys(routing).length > 0;
@@ -542,6 +547,7 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 	const tier = serviceTierFor(config, configId);
 	if ((hasRouting || strict !== undefined || tier !== "auto") && source.api && source.api !== "openai-completions") {
 		next.api = "openai-completions";
+		if (source.baseUrl) next.baseUrl = openAiBaseUrl(source.baseUrl);
 	}
 	let params: { service_tier?: string; [key: string]: unknown } | undefined = source.samplingParams ? { ...source.samplingParams } : undefined;
 	if (tier === "auto") {
@@ -630,6 +636,7 @@ interface AliasModel {
 	id: string;
 	name: string;
 	api?: string;
+	baseUrl?: string;
 	requestModelId?: string;
 	compat?: { openRouterRouting?: unknown; [key: string]: unknown };
 	samplingParams?: { service_tier?: string; [key: string]: unknown };
@@ -730,6 +737,7 @@ function localPresetModel(
 	if (tier !== "auto") base.samplingParams = { ...(base.samplingParams ?? {}), service_tier: tier };
 	if ((hasRouting || strict !== undefined || tier !== "auto") && base.api && base.api !== "openai-completions") {
 		base.api = "openai-completions";
+		if (base.baseUrl) base.baseUrl = openAiBaseUrl(base.baseUrl);
 	}
 	if (Object.keys(compat).length > 0) base.compat = compat;
 	else delete base.compat;
@@ -1095,14 +1103,15 @@ export function classifierModels(
 
 /** Append stored chat models that the live catalog lacks. Catalog entries win. */
 export function mergeStoredChatModels(catalog: readonly ProviderModelConfig[], stored: readonly ProviderModelConfig[]): ProviderModelConfig[] {
-	const known = new Set(catalog.map((model) => model.id));
+	const known = new Set(catalog.map((model) => stripRoutingSuffixes(model.id)));
 	const merged = [...catalog];
 	for (const model of stored) {
 		if (model.id.startsWith("@preset/") || model.id.startsWith(LOCAL_PRESET_PREFIX)) continue;
 		const type = (model as { type?: string }).type;
 		if (type && type !== "chat") continue;
-		if (known.has(model.id)) continue;
-		known.add(model.id);
+		const canonical = stripRoutingSuffixes(model.id);
+		if (known.has(canonical)) continue;
+		known.add(canonical);
 		merged.push(model);
 	}
 	return merged;

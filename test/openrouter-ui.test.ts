@@ -18,7 +18,7 @@ registerHooks({
 	},
 });
 
-const { editLocalPreset, editLocalPresets, editRouting, editRoutingMap } = await import(
+const { editLocalPreset, editLocalPresets, editRouting, editRoutingMap, editStringMap } = await import(
 	"../extensions/openrouter-tools/ui.ts"
 );
 
@@ -227,6 +227,33 @@ test("global routing never offers Removed (null)", async () => {
 	for (const options of offered) assert.ok(!options.includes("Removed (null)"));
 });
 
+test("editStringMap Add reuses an existing unprefixed model key", async () => {
+	const selects = ["Add…", "vendor/model", ":nitro", "Back"];
+	const ctx = makeUiCtx(selects, []);
+	const result = await editStringMap(ctx as any, "Per-model suffixes", { "vendor/model": "old" }, () => [
+		{ value: ":nitro", label: ":nitro" },
+	]);
+	assert.deepEqual(result, { "vendor/model": ":nitro" });
+	assert.equal("openrouter/vendor/model" in result, false);
+});
+
+test("editRoutingMap Add reuses an existing unprefixed model key", async () => {
+	const selects = [
+		"Add…",
+		"vendor/model",
+		"allow_fallbacks: (unset)",
+		"true",
+		"Back",
+		"Back",
+	];
+	const ctx = makeUiCtx(selects, []);
+	const result = await editRoutingMap(ctx as any, "Per-model routing", {
+		"vendor/model": { sort: "throughput" },
+	});
+	assert.deepEqual(result, { "vendor/model": { sort: "throughput", allow_fallbacks: true } });
+	assert.equal("openrouter/vendor/model" in result, false);
+});
+
 test("editRoutingMap Add keeps the existing entry fields", async () => {
 	const selects = ["Add…", "vendor/model", "max_price: (unset)", "prompt: (unset)", "Back", "Back", "Back"];
 	const inputs = ["0.3"];
@@ -338,6 +365,88 @@ test("the global routing row discards pending edits on escape", async () => {
 		assert.equal(refreshCalls, 0);
 		const saved = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
 		assert.deepEqual(saved.openrouter.routing, { sort: "throughput" });
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("the per-model routing row discards Back without saving or refreshing", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-openrouter-ui-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		writeFileSync(
+			join(dir, "settings.json"),
+			JSON.stringify({ openrouter: { modelRouting: { "openrouter/vendor/model": { sort: "throughput" } } } }),
+		);
+		const selects = ["Per-model routing (1)", "Back", "Done"];
+		const ctx: any = makeUiCtx(selects, []);
+		ctx.hasUI = true;
+		let refreshCalls = 0;
+		ctx.modelRegistry.refresh = async () => {
+			refreshCalls++;
+			return { errors: new Map() };
+		};
+		const { default: register } = await import("../extensions/openrouter-tools/index.ts");
+		const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
+		register({
+			registerTool: () => {},
+			registerProvider: () => {},
+			registerCommand: (name: string, options: any) => {
+				commands[name] = options;
+			},
+			on: () => {},
+		} as any);
+		await commands.openrouter.handler("", ctx);
+		assert.equal(refreshCalls, 0);
+		const saved = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
+		assert.deepEqual(saved.openrouter, {
+			modelRouting: { "openrouter/vendor/model": { sort: "throughput" } },
+		});
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("an /openrouter save syncs virtual presets after the refresh finishes", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-openrouter-ui-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		writeFileSync(
+			join(dir, "settings.json"),
+			JSON.stringify({ openrouter: { localPresets: { fast: { model: "vendor/model" } } } }),
+		);
+		const registered = new Map<string, Record<string, any>>();
+		const ctx: any = makeUiCtx(["Default suffix: (none)", ":nitro", "Done"], []);
+		ctx.hasUI = true;
+		let routeDuringRefresh: string | undefined;
+		ctx.modelRegistry.refresh = async () => {
+			routeDuringRefresh = registered.get("@pi-preset/fast")?.route({ thinkingLevel: "high" }).model.requestModelId;
+			return { errors: new Map() };
+		};
+		const { default: register } = await import("../extensions/openrouter-tools/index.ts");
+		const commands: Record<string, { handler: (args: string, ctx: any) => Promise<void> }> = {};
+		register({
+			registerTool: () => {},
+			registerProvider: () => {},
+			registerVirtualModel: (definition: Record<string, any>) => registered.set(String(definition.id), definition),
+			unregisterVirtualModel: (provider: string, id: string) => registered.delete(id),
+			registerCommand: (name: string, options: any) => {
+				commands[name] = options;
+			},
+			on: () => {},
+		} as any);
+		await commands.openrouter.handler("", ctx);
+		assert.equal(routeDuringRefresh, "vendor/model");
+		assert.equal(
+			registered.get("@pi-preset/fast")?.route({ thinkingLevel: "high" }).model.requestModelId,
+			"vendor/model:nitro",
+		);
 	} finally {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
@@ -517,33 +626,56 @@ test("editLocalPreset clears the strict tool value with the global default", asy
 });
 
 test("the OpenRouter menu shows the strict tool rows", async () => {
-	const offered: string[][] = [];
-	const ctx: any = makeUiCtx([], [], [], offered);
-	ctx.hasUI = true;
-	ctx.ui.select = async (_title: string, options: string[]) => {
-		offered.push(options);
-		if (offered.length === 1) {
-			const row = options.find((label) => label.startsWith("Strict tools: "));
-			assert.ok(row, `missing strict tools row in ${options.join(", ")}`);
-			return row;
-		}
-		if (offered.length === 2) return undefined;
-		const preset = options.find((label) => label.startsWith("Per-model strict tools ("));
-		assert.ok(preset, `missing per-model strict tools row in ${options.join(", ")}`);
-		return preset;
-	};
-	const { default: register } = await import("../extensions/openrouter-tools/index.ts");
-	const commands: Record<string, { description: string; handler: (args: string, ctx: any) => Promise<void> }> = {};
-	register({
-		registerProvider: () => {},
-		registerCommand: (name: string, options: any) => {
-			commands[name] = options;
-		},
-		registerTool: () => {},
-		on: () => {},
-	} as any);
-	await commands.openrouter.handler("", ctx);
-	assert.deepEqual(offered[1], ["(global default)", "false", "true"]);
+	const dir = mkdtempSync(join(tmpdir(), "pi-openrouter-ui-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = dir;
+	try {
+		writeFileSync(join(dir, "settings.json"), JSON.stringify({}));
+		const offered: string[][] = [];
+		const notifications: Array<[string, string | undefined]> = [];
+		const ctx: any = makeUiCtx([], [], notifications);
+		ctx.hasUI = true;
+		ctx.ui.select = async (_title: string, options: string[]) => {
+			offered.push(options);
+			if (offered.length === 1) {
+				const row = options.find((label) => label.startsWith("Strict tools: "));
+				assert.ok(row, `missing strict tools row in ${options.join(", ")}`);
+				return row;
+			}
+			if (offered.length === 2) return undefined;
+			if (offered.length === 3) {
+				const preset = options.find((label) => label.startsWith("Per-model strict tools ("));
+				assert.ok(preset, `missing per-model strict tools row in ${options.join(", ")}`);
+				return preset;
+			}
+			if (offered.length === 4) {
+				const back = options.find((label) => label === "Back");
+				assert.ok(back, `missing Back in ${options.join(", ")}`);
+				return back;
+			}
+			const done = options.find((label) => label === "Done");
+			assert.ok(done, `missing Done in ${options.join(", ")}`);
+			return done;
+		};
+		const { default: register } = await import("../extensions/openrouter-tools/index.ts");
+		const commands: Record<string, { description: string; handler: (args: string, ctx: any) => Promise<void> }> = {};
+		register({
+			registerProvider: () => {},
+			registerCommand: (name: string, options: any) => {
+				commands[name] = options;
+			},
+			registerTool: () => {},
+			on: () => {},
+		} as any);
+		await commands.openrouter.handler("", ctx);
+		assert.deepEqual(offered[1], ["(global default)", "false", "true"]);
+		assert.equal(offered.length, 5);
+		assert.deepEqual(notifications, []);
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("the routing rows show the new value after a field edit", async () => {

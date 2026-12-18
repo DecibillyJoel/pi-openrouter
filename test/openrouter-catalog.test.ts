@@ -158,6 +158,18 @@ test("mergeStoredChatModels appends stored chat models the catalog lacks", () =>
 	assert.equal(merged[1].id, "new/model-1214");
 });
 
+test("mergeStoredChatModels dedupes a suffixed live id against its stored base id", () => {
+	const liveSuffixed = { ...base, id: "vendor/model:nitro", name: "Live Suffixed" };
+	const storedBase = { ...base, id: "vendor/model", name: "Stored Base" };
+	const liveBase = { ...base, id: "vendor/other", name: "Live Base" };
+	const storedSuffix = { ...base, id: "vendor/other:floor", name: "Stored Suffix" };
+	const merged = mergeStoredChatModels([liveSuffixed, liveBase] as any, [storedBase, storedSuffix] as any);
+	assert.deepEqual(
+		merged.map((model) => model.id),
+		["vendor/model:nitro", "vendor/other"],
+	);
+});
+
 const chatRow = {
 	id: "deepseek/deepseek-v4.1-flash-1214",
 	name: "DeepSeek: DeepSeek V4.1 Flash 1214",

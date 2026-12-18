@@ -139,6 +139,52 @@ test("a live-only image model appears in getAllModels after a refresh", async ()
 	assert.ok(ids.includes("vendor/plain-image"), "the live image model is in getAllModels");
 });
 
+test("a live-only image model keeps the stored price in getAllModels", async () => {
+	const storedImage = {
+		type: "image",
+		id: "vendor/live-priced",
+		name: "Live Priced",
+		api: "openrouter-images",
+		baseUrl: "https://openrouter.ai/api/v1",
+		input: ["text"],
+		output: ["image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, imageOutput: 7 },
+	};
+	const liveRow = {
+		id: "vendor/live-priced",
+		name: "Live Priced",
+		architecture: { input_modalities: ["text"], output_modalities: ["image"] },
+	};
+	const provider = createOpenRouterProvider();
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (input: unknown) => {
+		const url = String(input);
+		if (url.endsWith("/images/models")) return jsonResponse({ data: [liveRow] });
+		if (url.endsWith("/presets")) return jsonResponse({ data: [] });
+		return new Response("not found", { status: 404 });
+	}) as typeof fetch;
+	try {
+		await provider.refreshModels!({
+			allowNetwork: true,
+			stored: { models: [storedImage] },
+			publish: async (publication: { update?: () => void }) => {
+				publication.update?.();
+				return true;
+			},
+			credential: { type: "api_key", key: "test-key" },
+			force: true,
+			signal: new AbortController().signal,
+			baseUrl: undefined,
+		} as never);
+	} finally {
+		globalThis.fetch = original;
+	}
+	const all = (provider.getAllModels?.() ?? provider.getModels()) as unknown as Array<Record<string, any>>;
+	const priced = all.find((model) => model.id === "vendor/live-priced");
+	assert.ok(priced, "the live-only image model is in getAllModels");
+	assert.equal(priced.cost.imageOutput, 7);
+});
+
 test("fetchImageModels requests the images list with the key and maps rows", async () => {
 	const calls: string[] = [];
 	const original = globalThis.fetch;

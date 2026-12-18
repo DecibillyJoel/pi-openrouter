@@ -74,7 +74,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerProvider(createOpenRouterProvider());
-	bindVirtualPresets(pi);
+	bindVirtualPresets(pi, visibleChatModels());
 
 	pi.on("session_start", async (_event, ctx) => {
 		try {
@@ -208,8 +208,8 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			if (picked === undefined) continue;
 			config = { ...config, defaultSuffix: normalizeSuffix(picked) };
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 		if (choice === "service-tier") {
@@ -217,8 +217,8 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			if (picked === undefined) continue;
 			config = { ...config, serviceTier: picked as ServiceTier };
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 		if (choice === "routing") {
@@ -226,8 +226,8 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			if (next === undefined) continue;
 			config = { ...config, routing: normalizeRouting(next) };
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 		if (choice === "model-suffixes") {
@@ -235,8 +235,8 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			if (JSON.stringify(next) === JSON.stringify(config.modelSuffixes)) continue;
 			config = { ...config, modelSuffixes: next };
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 		if (choice === "model-tiers") {
@@ -246,16 +246,17 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			if (JSON.stringify(next) === JSON.stringify(config.modelServiceTiers)) continue;
 			config = { ...config, modelServiceTiers: next as Record<string, ServiceTier> };
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 		if (choice === "model-routing") {
 			const next = await editRoutingMap(ctx, "Per-model routing", config.modelRouting);
+			if (JSON.stringify(next) === JSON.stringify(config.modelRouting)) continue;
 			config = { ...config, modelRouting: next };
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 		if (choice === "strict-tools") {
@@ -266,8 +267,8 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			else next.strictTools = picked === "true";
 			config = next;
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 		if (choice === "model-strict-tools") {
@@ -277,8 +278,8 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			if (JSON.stringify(edited) === JSON.stringify(booleanMapToText(config.modelStrictTools))) continue;
 			config = { ...config, modelStrictTools: textMapToBoolean(edited) };
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 		if (choice === "local-presets") {
@@ -286,8 +287,8 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			if (JSON.stringify(next) === JSON.stringify(config.localPresets)) continue;
 			config = { ...config, localPresets: normalizeLocalPresets(next) };
 			await saveConfig(config);
-			syncVirtualPresets(config);
 			await refreshModels(ctx);
+			syncVirtualPresets(config, visibleChatModels());
 			continue;
 		}
 	}

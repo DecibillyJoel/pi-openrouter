@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
 	anchorEnabledModels,
 	applyModelSettings,
@@ -709,29 +710,55 @@ test("applyModelSettings converts a routed anthropic model to openai-completions
 	const model = {
 		id: "~anthropic/claude-fable-latest",
 		api: "anthropic-messages",
+		baseUrl: "https://openrouter.ai/api",
 		compat: { forceAdaptiveThinking: true },
 	} as never;
 	const unchanged = applyModelSettings(model, DEFAULT_CONFIG) as Record<string, any>;
 	assert.equal(unchanged.api, "anthropic-messages");
+	assert.equal(unchanged.baseUrl, "https://openrouter.ai/api");
 	const routed = applyModelSettings(model, normalizeConfig({ routing: { sort: "throughput" } })) as Record<string, any>;
 	assert.equal(routed.api, "openai-completions");
+	assert.equal(routed.baseUrl, "https://openrouter.ai/api/v1");
 	const tiered = applyModelSettings(model, normalizeConfig({ serviceTier: "priority" })) as Record<string, any>;
 	assert.equal(tiered.api, "openai-completions");
+	assert.equal(tiered.baseUrl, "https://openrouter.ai/api/v1");
 	const strict = applyModelSettings(model, normalizeConfig({ strictTools: false })) as Record<string, any>;
 	assert.equal(strict.api, "openai-completions");
+	assert.equal(strict.baseUrl, "https://openrouter.ai/api/v1");
 });
 
-test("a local preset converts an anthropic target when it applies routing", () => {
+test("a Claude entry in the pi-ai catalog switches api and base url together", () => {
+	const provider = builtinProviders().find((entry) => entry.id === "openrouter");
+	const claude = (provider?.getModels() ?? []).find((model) => model.api === "anthropic-messages") as any;
+	assert.ok(claude, "the static OpenRouter catalog has an anthropic-messages entry");
+	assert.equal(claude.baseUrl, "https://openrouter.ai/api");
+	const routed = synthesizeModels([claude], [], normalizeConfig({ routing: { sort: "throughput" } }))[0] as any;
+	assert.equal(routed.api, "openai-completions");
+	assert.equal(routed.baseUrl, "https://openrouter.ai/api/v1");
+	const unchanged = synthesizeModels([claude], [], normalizeConfig({}))[0] as any;
+	assert.equal(unchanged.api, "anthropic-messages");
+	assert.equal(unchanged.baseUrl, "https://openrouter.ai/api");
+});
+
+test("a local preset converts an anthropic target and fixes its base url", () => {
 	const config = normalizeConfig({
 		routing: { sort: "throughput" },
 		localPresets: { fast: { model: "~anthropic/claude-fable-latest" } },
 	});
 	const virtuals = localPresetVirtualModels(
-		[{ id: "~anthropic/claude-fable-latest", api: "anthropic-messages", compat: { forceAdaptiveThinking: true } } as never],
+		[
+			{
+				id: "~anthropic/claude-fable-latest",
+				api: "anthropic-messages",
+				baseUrl: "https://openrouter.ai/api",
+				compat: { forceAdaptiveThinking: true },
+			} as never,
+		],
 		config,
 	);
 	const preset = virtuals.find((entry) => entry.id === "@pi-preset/fast");
 	assert.equal((preset?.target as Record<string, any>).api, "openai-completions");
+	assert.equal((preset?.target as Record<string, any>).baseUrl, "https://openrouter.ai/api/v1");
 });
 
 test("settingsPath resolves PI_CODING_AGENT_DIR on each call", async () => {
