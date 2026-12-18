@@ -725,6 +725,96 @@ export function synthesizeModels(catalog: readonly ProviderModelConfig[], preset
 	return models;
 }
 
+/** Map one row from the decisions model list to a pi classifier entry. */
+export function classifierEntryFromDecision(raw: unknown): ProviderModelConfig | undefined {
+	if (typeof raw !== "object" || raw === null) return undefined;
+	const row = raw as Record<string, unknown>;
+	const id = typeof row.id === "string" && row.id.trim() ? row.id.trim() : undefined;
+	if (!id) return undefined;
+	const architecture = (row.architecture ?? {}) as Record<string, unknown>;
+	const modalities = Array.isArray(architecture.input_modalities) ? architecture.input_modalities : [];
+	const input = modalities.filter((item): item is string => item === "text" || item === "image");
+	const pricing = (row.pricing ?? {}) as Record<string, unknown>;
+	const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : id;
+	const contextWindow = typeof row.context_length === "number" ? row.context_length : 0;
+	return {
+		id,
+		name,
+		type: "classifier",
+		provider: PROVIDER,
+		api: "typesafe-system-one",
+		baseUrl: BASE_URL,
+		input: input.length > 0 ? input : ["text"],
+		contextWindow,
+		cost: {
+			input: perMillionCost(pricing.prompt),
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+		},
+		compat: { imageInput: "state-image-urls", sendImageOptInHeader: false },
+	} as unknown as ProviderModelConfig;
+}
+
+/** Fetch the Decisions model list and map it to pi classifier entries. */
+export async function fetchDecisionModels(context: {
+	credential?: { type?: string; access?: string; key?: string };
+	baseUrl?: string;
+	signal?: AbortSignal;
+}): Promise<ProviderModelConfig[]> {
+	const credential = context.credential;
+	const key =
+		credential?.type === "oauth"
+			? credential.access?.trim() || undefined
+			: credential?.key?.trim() || undefined;
+	if (!key) return [];
+	const base = (context.baseUrl ?? BASE_URL).replace(/\/+$/, "");
+	try {
+		const response = await fetch(`${base}/models?output_modalities=decisions`, {
+			headers: { accept: "application/json", authorization: `Bearer ${key}` },
+			signal: context.signal ? AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+		});
+		if (!response.ok) return [];
+		const body = (await response.json()) as { data?: unknown };
+		if (!Array.isArray(body.data)) return [];
+		return body.data
+			.map((row) => classifierEntryFromDecision(row))
+			.filter((entry): entry is ProviderModelConfig => entry !== undefined);
+	} catch {
+		return [];
+	}
+}
+
+/** Dollars per token to dollars per million tokens. */
+function perMillionCost(value: unknown): number {
+	const text = typeof value === "string" ? value : value == null ? "" : String(value);
+	const perToken = Number.parseFloat(text);
+	return perToken >= 0 ? Number((perToken * 1_000_000).toFixed(6)) : 0;
+}
+
+/** Union the live classifier list with static entries. A live entry wins on id. */
+export function mergeClassifierModels(
+	staticModels: readonly ProviderModelConfig[],
+	liveModels: readonly ProviderModelConfig[],
+): ProviderModelConfig[] {
+	const known = new Set(liveModels.map((model) => model.id));
+	return [...liveModels, ...staticModels.filter((model) => !known.has(model.id))];
+}
+
+/** Build the classifier list: live entries, else stored entries, plus static entries. */
+export function classifierModels(
+	nonChat: readonly ProviderModelConfig[],
+	liveClassifiers: readonly ProviderModelConfig[],
+	stored: readonly ProviderModelConfig[],
+): ProviderModelConfig[] {
+	const staticClassifiers = nonChat.filter((model) => {
+		const type = (model as { type?: string }).type;
+		return type === "classifier" || (type !== undefined && type !== "chat");
+	});
+	const storedClassifiers = stored.filter((model) => (model as { type?: string }).type === "classifier");
+	return mergeClassifierModels(staticClassifiers, liveClassifiers.length > 0 ? liveClassifiers : storedClassifiers);
+}
+
 /** Append stored chat models that the live catalog lacks. Catalog entries win. */
 export function mergeStoredChatModels(catalog: readonly ProviderModelConfig[], stored: readonly ProviderModelConfig[]): ProviderModelConfig[] {
 	const known = new Set(catalog.map((model) => model.id));

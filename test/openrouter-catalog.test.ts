@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	classifierEntryFromDecision,
+	mergeClassifierModels,
 	mergeStoredChatModels,
 	normalizeConfig,
 	parsePresetDetail,
@@ -128,4 +130,43 @@ test("mergeStoredChatModels appends stored chat models the catalog lacks", () =>
 	assert.equal(merged.length, 2);
 	assert.equal(merged[0].name, base.name);
 	assert.equal(merged[1].id, "new/model-1214");
+});
+
+const decisionRow = {
+	id: "google/gemini-decision-2",
+	name: "Google: Gemini Decision 2",
+	architecture: { input_modalities: ["text", "image", "audio", "file"] },
+	context_length: 262144,
+	pricing: { prompt: "0.0000001", completion: "0" },
+};
+
+test("classifierEntryFromDecision maps an API decisions row to a pi classifier", () => {
+	const entry = classifierEntryFromDecision(decisionRow) as any;
+	assert.equal(entry.id, "google/gemini-decision-2");
+	assert.equal(entry.type, "classifier");
+	assert.equal(entry.provider, "openrouter");
+	assert.equal(entry.api, "typesafe-system-one");
+	assert.equal(entry.baseUrl, "https://openrouter.ai/api/v1");
+	assert.equal(entry.contextWindow, 262144);
+	assert.deepEqual(entry.input, ["text", "image"]);
+	assert.deepEqual(entry.cost, { input: 0.1, output: 0, cacheRead: 0, cacheWrite: 0 });
+	assert.deepEqual(entry.compat, { imageInput: "state-image-urls", sendImageOptInHeader: false });
+});
+
+test("classifierEntryFromDecision rejects a row without an id", () => {
+	assert.equal(classifierEntryFromDecision({ ...decisionRow, id: undefined }), undefined);
+	assert.equal(classifierEntryFromDecision(null), undefined);
+});
+
+test("mergeClassifierModels returns the live list plus missing static entries", () => {
+	const staticEntry = { type: "classifier", id: "~typesafe/jev-latest", name: "Static Jev" } as any;
+	const updated = { type: "classifier", id: "google/gemini-decision-2", name: "API Gemini Decision 2" } as any;
+	const sameId = { type: "classifier", id: "~typesafe/jev-latest", name: "API Jev" } as any;
+	const merged = mergeClassifierModels([staticEntry], [updated, sameId]);
+	assert.equal(merged.length, 2);
+	const jev = merged.find((m) => m.id === "~typesafe/jev-latest") as any;
+	const gemini = merged.find((m) => m.id === "google/gemini-decision-2") as any;
+	assert.equal(jev.name, "API Jev");
+	assert.equal(gemini.name, "API Gemini Decision 2");
+	assert.equal(merged[merged.length - 1].id, "~typesafe/jev-latest");
 });

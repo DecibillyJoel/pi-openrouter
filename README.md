@@ -177,6 +177,10 @@ Then the extension fetches `GET /presets` and `GET /presets/<slug>`. Each preset
 
 The extension keeps a stored model that the live catalog lacks. Without a network, the extension applies the settings to the stored models. Non-chat models pass through unchanged.
 
+The extension also fetches `GET /models?output_modalities=decisions` with the same key. That route is the documented Decisions model list. Each answer row becomes a classifier entry with `type: "classifier"`, the price per million input tokens, the context window and the input modalities.
+
+The live list unions with the 48 static classifier entries in the pi-ai catalog. A live entry wins on the same id, so a new model appears without a pi-ai release. A model that the route drops stays in the list. When the request fails or no key exists, the extension keeps the stored classifier list. When no stored list exists, the static entries remain.
+
 ## OpenRouter request tool
 
 `openrouter_request` sends one request to `https://openrouter.ai/api/v1`.

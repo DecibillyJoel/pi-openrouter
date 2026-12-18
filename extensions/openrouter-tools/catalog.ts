@@ -11,17 +11,20 @@ import {
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
 	loadConfig,
+	classifierModels,
 	mergeStoredChatModels,
 	offlineModels,
 	parsePresetDetail,
 	parsePresetList,
 	resolveRequestModel,
 	synthesizeModels,
+	fetchDecisionModels,
 	type PresetInfo,
 } from "./config.js";
 import { requestJson } from "./http.js";
 
 let currentChat: ProviderModelConfig[] = [];
+let currentClassifiers: ProviderModelConfig[] = [];
 let lastPresets: PresetInfo[] | undefined;
 
 const OPENROUTER_USER_MODELS_TIMEOUT_MS = 15_000;
@@ -173,7 +176,8 @@ export function createOpenRouterProvider(): Provider {
 		headers: base.headers,
 		auth: base.auth,
 		getModels: () => currentChat as never,
-		getAllModels: () => [...nonChatModels(), ...currentChat] as never,
+		getAllModels: () =>
+			[...(currentClassifiers.length > 0 ? currentClassifiers : classifierModels(nonChatModels() as ProviderModelConfig[], [], [])), ...currentChat] as never,
 		refreshModelsAuth: base.refreshModelsAuth,
 		filterModels: base.filterModels ? (models, credential) => base.filterModels!(models as never, credential) as never : undefined,
 		filterAllModels: base.filterAllModels
@@ -195,9 +199,12 @@ export function createOpenRouterProvider(): Provider {
 		async refreshModels(context) {
 			const config = await loadConfig();
 			let synthesized: ProviderModelConfig[];
+			const storedAll = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
 
 			if (context.allowNetwork) {
 				const catalog = await personalizeOpenRouterCatalog(base.getModels(), context);
+				const decisionModels = await fetchDecisionModels(context);
+				if (decisionModels.length > 0) currentClassifiers = decisionModels;
 				let presets = lastPresets ?? [];
 				try {
 					const fetched = await fetchPresets(context);
@@ -233,7 +240,8 @@ export function createOpenRouterProvider(): Provider {
 					baseUrl: loose.baseUrl ?? BASE_URL,
 				};
 			}) as unknown as ProviderModelConfig[];
-			const allModels = [...nonChatModels(), ...chat] as never;
+			const classifiers = classifierModels(nonChatModels() as ProviderModelConfig[], currentClassifiers, storedAll);
+			const allModels = [...classifiers, ...chat] as never;
 
 			// Set the catalog directly. A publish can drop when a newer refresh
 			// supersedes this one before the queued publication runs.
