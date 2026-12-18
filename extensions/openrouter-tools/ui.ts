@@ -27,7 +27,6 @@ import {
 	ROUTING_SUFFIXES,
 	SERVICE_TIERS,
 	SORT_VALUES,
-	configKeyVariants,
 	formatRoutingFieldValue,
 	isValidPresetName,
 	normalizeSuffix,
@@ -256,7 +255,8 @@ async function pickValue(
 
 function configMapKey(map: Record<string, unknown>, modelId: string): string {
 	const bare = modelId.startsWith(`${PROVIDER}/`) ? modelId.slice(PROVIDER.length + 1) : modelId;
-	for (const variant of configKeyVariants(stripRoutingSuffixes(bare))) {
+	const stripped = stripRoutingSuffixes(bare);
+	for (const variant of [stripped, `${PROVIDER}/${stripped}`]) {
 		if (variant in map) return variant;
 	}
 	return modelId.startsWith(`${PROVIDER}/`) ? modelId : `${PROVIDER}/${modelId}`;

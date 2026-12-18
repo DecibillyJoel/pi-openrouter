@@ -237,6 +237,30 @@ test("editStringMap Add reuses an existing unprefixed model key", async () => {
 	assert.equal("openrouter/vendor/model" in result, false);
 });
 
+test("editStringMap Add for :free keeps the base model override", async () => {
+	const selects = ["Add…", "vendor/model:free", "flex", "Back"];
+	const ctx = makeUiCtx(selects, []);
+	ctx.modelRegistry = { getModelsOfType: () => [{ id: "vendor/model:free" }] } as never;
+	const result = await editStringMap(ctx as any, "Per-model service tiers", { "vendor/model": "priority" }, () => [
+		{ value: "flex", label: "flex" },
+		{ value: "priority", label: "priority" },
+	]);
+	assert.deepEqual(result, { "vendor/model": "priority", "openrouter/vendor/model:free": "flex" });
+});
+
+test("editRoutingMap Add for :free keeps the base model override", async () => {
+	const selects = ["Add…", "vendor/model:free", "allow_fallbacks: (unset)", "true", "Back", "Back"];
+	const ctx = makeUiCtx(selects, []);
+	ctx.modelRegistry = { getModelsOfType: () => [{ id: "vendor/model:free" }] } as never;
+	const result = await editRoutingMap(ctx as any, "Per-model routing", {
+		"vendor/model": { sort: "throughput" },
+	});
+	assert.deepEqual(result, {
+		"vendor/model": { sort: "throughput" },
+		"openrouter/vendor/model:free": { allow_fallbacks: true },
+	});
+});
+
 test("editRoutingMap Add reuses an existing unprefixed model key", async () => {
 	const selects = [
 		"Add…",

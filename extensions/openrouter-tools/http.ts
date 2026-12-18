@@ -68,9 +68,20 @@ export function resolveApiKey(): string | undefined {
 
 function resolveRequestUrl(baseUrl: string, path: string): string {
 	const base = new URL(baseUrl);
+	const basePrefix = `${base.pathname.replace(/\/+$/, "")}/`;
 	const url = new URL(`${baseUrl.replace(/\/+$/, "")}${apiPath(path)}`);
-	if (url.origin !== base.origin || !url.pathname.startsWith("/api/v1/")) {
-		throw new Error(`OpenRouter path "${path}" must stay under ${base.origin}/api/v1/.`);
+	const message = `OpenRouter path "${path}" must stay under ${base.origin}${basePrefix}.`;
+	if (url.origin !== base.origin || !url.pathname.startsWith(basePrefix)) {
+		throw new Error(message);
+	}
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(url.pathname);
+	} catch {
+		throw new Error(message);
+	}
+	if (!new URL(decoded, base.origin).pathname.startsWith(basePrefix)) {
+		throw new Error(message);
 	}
 	return url.toString();
 }

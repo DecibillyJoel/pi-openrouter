@@ -34,10 +34,35 @@ test("requestJson rejects a path that escapes /api/v1", async () => {
 		return new Response("{}", { status: 200 });
 	}) as typeof fetch;
 	try {
-		for (const path of ["../admin", "/../../admin", "models/../../other", "%2e%2e/admin"]) {
+		for (const path of [
+			"../admin",
+			"/../../admin",
+			"models/../../other",
+			"%2e%2e/admin",
+			"..%2fadmin",
+			"%2e%2e%2fadmin",
+		]) {
 			await assert.rejects(requestJson("GET", path, options), /must stay under/);
 		}
 		assert.deepEqual(calls, []);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
+test("requestJson keeps routes under a custom base URL prefix", async () => {
+	const calls: string[] = [];
+	const original = globalThis.fetch;
+	globalThis.fetch = (async (url: unknown) => {
+		calls.push(String(url));
+		return new Response(JSON.stringify({ data: [] }), { status: 200 });
+	}) as typeof fetch;
+	try {
+		const custom = { ...options, baseUrl: "https://proxy.example.com/v1" };
+		const result = await requestJson<{ data: unknown[] }>("GET", "models", custom);
+		assert.deepEqual(result, { data: [] });
+		await assert.rejects(requestJson("GET", "../admin", custom), /must stay under/);
+		assert.deepEqual(calls, ["https://proxy.example.com/v1/models"]);
 	} finally {
 		globalThis.fetch = original;
 	}

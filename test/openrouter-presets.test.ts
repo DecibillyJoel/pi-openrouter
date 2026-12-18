@@ -227,3 +227,53 @@ test("virtual presets sync after the publish update finishes", async () => {
 	assert.equal(routeDuringUpdate, `${baseModel.id}:nitro`);
 	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:floor`);
 });
+
+test("a stale refresh does not sync virtual presets after a newer publish", async () => {
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":nitro" } } } }),
+	);
+	const presets = await import("../extensions/openrouter-tools/presets.ts");
+	const { createOpenRouterProvider } = await import("../extensions/openrouter-tools/catalog.ts");
+	const registered = new Map<string, Record<string, any>>();
+	presets.bindVirtualPresets(
+		{
+			registerVirtualModel: (definition: Record<string, unknown>) =>
+				registered.set(String(definition.id), definition as Record<string, any>),
+			unregisterVirtualModel: () => {},
+		} as never,
+		[baseModel] as never,
+	);
+	const provider = createOpenRouterProvider();
+	let releaseStale!: () => void;
+	const staleGate = new Promise<void>((resolve) => {
+		releaseStale = resolve;
+	});
+	let markStaleUpdated!: () => void;
+	const staleUpdated = new Promise<void>((resolve) => {
+		markStaleUpdated = resolve;
+	});
+	const staleRefresh = provider.refreshModels!(
+		refreshContext([baseModel], async (publication) => {
+			publication.update?.();
+			markStaleUpdated();
+			await staleGate;
+			return true;
+		}),
+	);
+	await staleUpdated;
+	writeFileSync(
+		join(dir, "settings.json"),
+		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":floor" } } } }),
+	);
+	await provider.refreshModels!(
+		refreshContext([baseModel], async (publication) => {
+			publication.update?.();
+			return true;
+		}),
+	);
+	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:floor`);
+	releaseStale();
+	await staleRefresh;
+	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:floor`);
+});

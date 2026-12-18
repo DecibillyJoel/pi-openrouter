@@ -41,6 +41,7 @@ let currentImages: ProviderModelConfig[] = [];
 let currentStored: ProviderModelConfig[] = [];
 let currentTargetIds = new Set<string>();
 let lastPresets: PresetInfo[] | undefined;
+let publishSeq = 0;
 
 const OPENROUTER_USER_MODELS_TIMEOUT_MS = 15_000;
 
@@ -338,9 +339,11 @@ export function createOpenRouterProvider(): Provider {
 			const images = imageModels(staticNonChat, nextImages, storedAll);
 			const allModels = [...classifiers, ...images, ...visibleChat] as never;
 
+			let publishedSeq: number | undefined;
 			const accepted = await context.publish({
 				persist: { models: allModels, checkedAt: Date.now() },
 				update: () => {
+					publishedSeq = ++publishSeq;
 					// Keep the hidden targets in the provider catalog so a routed request can
 					// resolve them. Models.getModel reads getModels(), so getPhysicalModel needs
 					// them here. The filter wrappers hide them from the picker.
@@ -352,7 +355,7 @@ export function createOpenRouterProvider(): Provider {
 					lastPresets = nextPresets;
 				},
 			});
-			if (accepted) syncVirtualPresets(config, visibleChatModels());
+			if (accepted && publishedSeq === publishSeq) syncVirtualPresets(config, visibleChatModels());
 		},
 	};
 
