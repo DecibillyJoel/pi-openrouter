@@ -181,7 +181,11 @@ The extension also fetches `GET /models?output_modalities=decisions` with the sa
 
 The live list unions with the 48 static classifier entries in the pi-ai catalog. A live entry wins on the same id, so a new model appears without a pi-ai release. A model that the route drops stays in the list. When the request fails or no key exists, the extension keeps the stored classifier list. When no stored list exists, the static entries remain.
 
-On session start the extension runs a forced refresh of the OpenRouter catalog. The forced refresh fetches the model lists and the decisions list again. A failed refresh keeps the stored catalog. The offline pass also seeds the classifier list from the stored classifiers. Stored classifiers then appear before the network answer.
+The extension also fetches `GET /images/models` with the same key. Each answer row becomes an image entry with `type: "image"`. A row with a `text` output modality uses the `openrouter-chat-images` api. All other rows use the `openrouter-images` api. The list gives no price, so a new image entry starts with zero cost. When a static or stored entry has the same id, the live row keeps the cost and the input limits of that entry.
+
+The live image list unions with the static image entries in the pi-ai catalog. A live entry wins on the same id. A static entry that the live list lacks stays in the list. When the request fails or no key exists, the extension keeps the stored image list. When no stored list exists, the static entries remain.
+
+On session start the extension runs a forced refresh of the OpenRouter catalog. The forced refresh fetches the model lists, the decisions list and the images list again. A failed refresh keeps the stored catalog. The offline pass also seeds the classifier list and the image list from the stored models. Stored classifiers and image models then appear before the network answer.
 
 ## OpenRouter request tool
 

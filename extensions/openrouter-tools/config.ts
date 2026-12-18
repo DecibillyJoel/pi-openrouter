@@ -886,6 +886,106 @@ function perMillionCost(value: unknown): number {
 	return perToken >= 0 ? Number((perToken * 1_000_000).toFixed(6)) : 0;
 }
 
+/** Map one row from the images model list to a pi image model entry. */
+export function imageEntryFromImage(raw: unknown): ProviderModelConfig | undefined {
+	if (typeof raw !== "object" || raw === null) return undefined;
+	const row = raw as Record<string, unknown>;
+	const id = typeof row.id === "string" && row.id.trim() ? row.id.trim() : undefined;
+	if (!id) return undefined;
+	const architecture = isRecord(row.architecture) ? row.architecture : {};
+	const inputModalities = Array.isArray(architecture.input_modalities)
+		? architecture.input_modalities
+		: Array.isArray(row.input_modalities)
+			? row.input_modalities
+			: [];
+	const outputModalities = Array.isArray(architecture.output_modalities)
+		? architecture.output_modalities
+		: Array.isArray(row.output_modalities)
+			? row.output_modalities
+			: [];
+	const input = inputModalities.filter((item): item is "text" | "image" => item === "text" || item === "image");
+	const output = outputModalities.filter((item): item is "text" | "image" => item === "text" || item === "image");
+	const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : id;
+	return {
+		id,
+		name,
+		type: "image",
+		provider: PROVIDER,
+		api: output.includes("text") ? "openrouter-chat-images" : "openrouter-images",
+		baseUrl: BASE_URL,
+		input: input.length > 0 ? input : ["text"],
+		output: output.length > 0 ? output : ["image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, imageOutput: 0 },
+	} as unknown as ProviderModelConfig;
+}
+
+/** Fetch the images model list and map it to pi image model entries. */
+export async function fetchImageModels(context: {
+	credential?: { type?: string; access?: string; key?: string };
+	baseUrl?: string;
+	signal?: AbortSignal;
+}): Promise<ProviderModelConfig[]> {
+	const credential = context.credential;
+	const key =
+		credential?.type === "oauth"
+			? credential.access?.trim() || undefined
+			: credential?.key?.trim() || undefined;
+	if (!key) return [];
+	const base = (context.baseUrl ?? BASE_URL).replace(/\/+$/, "");
+	try {
+		const response = await fetch(`${base}/images/models`, {
+			headers: { accept: "application/json", authorization: `Bearer ${key}` },
+			signal: context.signal ? AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+		});
+		if (!response.ok) return [];
+		const body = (await response.json()) as { data?: unknown };
+		if (!Array.isArray(body.data)) return [];
+		return body.data
+			.map((row) => imageEntryFromImage(row))
+			.filter((entry): entry is ProviderModelConfig => entry !== undefined);
+	} catch {
+		return [];
+	}
+}
+
+/** Union the live image list with static entries. A live entry wins on id. */
+export function mergeImageModels(
+	staticModels: readonly ProviderModelConfig[],
+	liveModels: readonly ProviderModelConfig[],
+	storedModels: readonly ProviderModelConfig[] = [],
+): ProviderModelConfig[] {
+	const library = new Map<string, ProviderModelConfig>();
+	for (const model of staticModels) {
+		if (!library.has(model.id)) library.set(model.id, model);
+	}
+	for (const model of storedModels) {
+		if (!library.has(model.id)) library.set(model.id, model);
+	}
+	const known = new Set(liveModels.map((model) => model.id));
+	const merged = liveModels.map((row) => {
+		const source = library.get(row.id) as
+			| { cost?: unknown; inputLimits?: unknown }
+			| undefined;
+		if (!source) return row;
+		const next: Record<string, unknown> = { ...(row as unknown as Record<string, unknown>) };
+		if (source.cost !== undefined) next.cost = { ...(source.cost as Record<string, unknown>) };
+		if (source.inputLimits !== undefined) next.inputLimits = source.inputLimits;
+		return next as unknown as ProviderModelConfig;
+	});
+	return [...merged, ...staticModels.filter((model) => !known.has(model.id))];
+}
+
+/** Build the image list: live entries, else stored entries, plus static entries. */
+export function imageModels(
+	nonChat: readonly ProviderModelConfig[],
+	liveImages: readonly ProviderModelConfig[],
+	stored: readonly ProviderModelConfig[],
+): ProviderModelConfig[] {
+	const staticImages = nonChat.filter((model) => (model as { type?: string }).type === "image");
+	const storedImages = stored.filter((model) => (model as { type?: string }).type === "image");
+	return mergeImageModels(staticImages, liveImages.length > 0 ? liveImages : storedImages, storedImages);
+}
+
 /** Union the live classifier list with static entries. A live entry wins on id. */
 export function mergeClassifierModels(
 	staticModels: readonly ProviderModelConfig[],

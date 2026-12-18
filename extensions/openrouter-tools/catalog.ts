@@ -16,6 +16,7 @@ import {
 	loadConfig,
 	loadConfigSync,
 	classifierModels,
+	imageModels,
 	mergeStoredChatModels,
 	offlineModels,
 	parsePresetDetail,
@@ -25,6 +26,7 @@ import {
 	settingsPath,
 	synthesizeModels,
 	fetchDecisionModels,
+	fetchImageModels,
 	localPresetTargets,
 	type PresetInfo,
 } from "./config.js";
@@ -33,6 +35,7 @@ import { syncVirtualPresets } from "./presets.js";
 
 let currentChat: ProviderModelConfig[] = [];
 let currentClassifiers: ProviderModelConfig[] = [];
+let currentImages: ProviderModelConfig[] = [];
 let currentTargetIds = new Set<string>();
 let lastPresets: PresetInfo[] | undefined;
 
@@ -211,6 +214,10 @@ export function createOpenRouterProvider(): Provider {
 				const storedClassifiers = stored.filter((model) => (model as { type?: string }).type === "classifier");
 				if (storedClassifiers.length > 0) currentClassifiers = storedClassifiers;
 			}
+			if (currentImages.length === 0) {
+				const storedImages = stored.filter((model) => (model as { type?: string }).type === "image");
+				if (storedImages.length > 0) currentImages = storedImages;
+			}
 			const storedChat = stored.length > 0 ? offlineModels(stored, [], config) : [];
 			const initial =
 				storedChat.length > 0 ? storedChat : (base.getModels() as unknown as ProviderModelConfig[]);
@@ -230,8 +237,15 @@ export function createOpenRouterProvider(): Provider {
 		headers: base.headers,
 		auth: base.auth,
 		getModels: () => currentChat as never,
-		getAllModels: () =>
-			[...classifierModels(nonChatModels() as ProviderModelConfig[], currentClassifiers, []), ...currentChat] as never,
+		getAllModels: () => {
+			const staticNonChat = nonChatModels() as ProviderModelConfig[];
+			const staticClassifiers = staticNonChat.filter((model) => (model as { type?: string }).type !== "image");
+			return [
+				...classifierModels(staticClassifiers, currentClassifiers, []),
+				...imageModels(staticNonChat, currentImages, []),
+				...currentChat,
+			] as never;
+		},
 		refreshModelsAuth: base.refreshModelsAuth,
 		filterModels: (models, credential) => {
 			const visible = hideTargets(models as unknown as ProviderModelConfig[]);
@@ -259,13 +273,17 @@ export function createOpenRouterProvider(): Provider {
 			let synthesized: ProviderModelConfig[];
 			const storedAll = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
 			const storedClassifiers = storedAll.filter((model) => model.type === "classifier");
+			const storedImages = storedAll.filter((model) => model.type === "image");
 			let nextClassifiers = currentClassifiers.length > 0 ? currentClassifiers : storedClassifiers;
+			let nextImages = currentImages.length > 0 ? currentImages : storedImages;
 			let nextPresets = lastPresets;
 
 			if (context.allowNetwork) {
 				const catalog = await personalizeOpenRouterCatalog(base.getModels(), context);
 				const decisionModels = await fetchDecisionModels(context);
 				if (decisionModels.length > 0) nextClassifiers = decisionModels;
+				const liveImages = await fetchImageModels(context);
+				if (liveImages.length > 0) nextImages = liveImages;
 				let presets = nextPresets ?? [];
 				try {
 					const fetched = await fetchPresets(context);
@@ -326,8 +344,11 @@ export function createOpenRouterProvider(): Provider {
 			const targets = localPresetTargets(chat, config);
 			const targetIds = new Set(targets.keys());
 			const visibleChat = chat.filter((model) => !targetIds.has(model.id));
-			const classifiers = classifierModels(nonChatModels() as ProviderModelConfig[], nextClassifiers, storedAll);
-			const allModels = [...classifiers, ...visibleChat] as never;
+			const staticNonChat = nonChatModels() as ProviderModelConfig[];
+			const staticClassifiers = staticNonChat.filter((model) => (model as { type?: string }).type !== "image");
+			const classifiers = classifierModels(staticClassifiers, nextClassifiers, storedAll);
+			const images = imageModels(staticNonChat, nextImages, storedAll);
+			const allModels = [...classifiers, ...images, ...visibleChat] as never;
 
 			await context.publish({
 				persist: { models: allModels, checkedAt: Date.now() },
@@ -338,6 +359,7 @@ export function createOpenRouterProvider(): Provider {
 					currentChat = [...visibleChat, ...targets.values()];
 					currentTargetIds = targetIds;
 					currentClassifiers = nextClassifiers;
+					currentImages = nextImages;
 					lastPresets = nextPresets;
 					syncVirtualPresets(config, visibleChat);
 				},
