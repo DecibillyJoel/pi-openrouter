@@ -14,7 +14,21 @@ import {
 } from "./config.js";
 
 const registered = new Set<string>();
+const signatures = new Map<string, string>();
 let host: ExtensionAPI | undefined;
+let syncing = false;
+
+function presetSignature(entry: PresetVirtualModel): string {
+	return JSON.stringify([
+		entry.provider,
+		entry.id,
+		entry.name,
+		entry.thinkingLevels,
+		entry.contextWindow,
+		entry.maxTokens,
+		entry.input,
+	]);
+}
 
 function builtinChatCatalog(): ProviderModelConfig[] {
 	try {
@@ -27,19 +41,28 @@ function builtinChatCatalog(): ProviderModelConfig[] {
 
 /** Register one virtual model for each local preset, and remove the models of removed presets. */
 export function syncVirtualPresets(config?: OpenRouterConfig, catalog?: readonly ProviderModelConfig[]): void {
-	if (!host || typeof host.registerVirtualModel !== "function") return;
-	const current = config ?? loadConfigSync();
-	const base = catalog ?? builtinChatCatalog();
-	const definitions = localPresetVirtualModels(base, current);
-	const ids = new Set(definitions.map((entry) => entry.id));
-	for (const id of [...registered]) {
-		if (ids.has(id)) continue;
-		host.unregisterVirtualModel?.(LOCAL_PRESET_PROVIDER, id);
-		registered.delete(id);
-	}
-	for (const entry of definitions) {
-		registerVirtualPreset(host, entry);
-		registered.add(entry.id);
+	if (!host || typeof host.registerVirtualModel !== "function" || syncing) return;
+	syncing = true;
+	try {
+		const current = config ?? loadConfigSync();
+		const base = catalog ?? builtinChatCatalog();
+		const definitions = localPresetVirtualModels(base, current);
+		const ids = new Set(definitions.map((entry) => entry.id));
+		for (const id of [...registered]) {
+			if (ids.has(id)) continue;
+			host.unregisterVirtualModel?.(LOCAL_PRESET_PROVIDER, id);
+			registered.delete(id);
+			signatures.delete(id);
+		}
+		for (const entry of definitions) {
+			const signature = presetSignature(entry);
+			if (signatures.get(entry.id) === signature) continue;
+			registerVirtualPreset(host, entry);
+			registered.add(entry.id);
+			signatures.set(entry.id, signature);
+		}
+	} finally {
+		syncing = false;
 	}
 }
 

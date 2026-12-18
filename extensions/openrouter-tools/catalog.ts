@@ -23,6 +23,7 @@ import {
 	type PresetInfo,
 } from "./config.js";
 import { requestJson } from "./http.js";
+import { syncVirtualPresets } from "./presets.js";
 
 let currentChat: ProviderModelConfig[] = [];
 let currentClassifiers: ProviderModelConfig[] = [];
@@ -262,6 +263,7 @@ export function createOpenRouterProvider(): Provider {
 			// resolve them. The filter wrappers hide them from the picker.
 			currentChat = [...visibleChat, ...targets.values()];
 			currentTargetIds = targetIds;
+			syncVirtualPresets(config, visibleChat);
 			const classifiers = classifierModels(nonChatModels() as ProviderModelConfig[], currentClassifiers, storedAll);
 			const allModels = [...classifiers, ...visibleChat] as never;
 
