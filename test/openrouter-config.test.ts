@@ -6,7 +6,10 @@ import {
 	DEFAULT_CONFIG,
 	formatRoutingFieldValue,
 	isValidPresetName,
+	LOCAL_PRESET_PROVIDER,
 	localPresetRequestModel,
+	localPresetTargets,
+	localPresetVirtualModels,
 	localPresetRouting,
 	localPresetTier,
 	mergeStoredChatModels,
@@ -392,13 +395,13 @@ test("local resolution ignores target per-model overrides", () => {
 	assert.equal(localPresetRequestModel(config, free, new Set(["vendor/model:free"])), "vendor/model:free");
 });
 
-test("synthesizeModels appends local presets with request ids", () => {
+test("localPresetVirtualModels maps each preset to a virtual model and a target", () => {
 	const catalog = [
 		{
 			id: "vendor/model",
 			name: "Vendor Model",
 			reasoning: true,
-			input: ["text"],
+			input: ["text", "image"],
 			cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: 1000,
 			maxTokens: 100,
@@ -420,43 +423,41 @@ test("synthesizeModels appends local presets with request ids", () => {
 			missing: { model: "vendor/absent" },
 		},
 	});
-	const models = synthesizeModels(
-		catalog as never,
-		[{ slug: "remote", name: "Remote", modelId: "vendor/model" }],
-		config,
-	);
-	const ids = models.map((model) => model.id);
-	assert.ok(ids.indexOf("@pi-preset/fast") > ids.indexOf("@preset/remote"));
-	const fast = models.find((model) => model.id === "@pi-preset/fast") as Record<string, any>;
+	const virtuals = localPresetVirtualModels(catalog as never, config);
+	const fast = virtuals.find((entry) => entry.id === "@pi-preset/fast")!;
+	assert.equal(fast.provider, LOCAL_PRESET_PROVIDER);
 	assert.equal(fast.name, "@pi-preset/fast");
-	assert.equal(fast.requestModelId, "vendor/model:nitro");
+	assert.equal(fast.target.id, "vendor/model:nitro");
 	assert.equal(fast.contextWindow, 1000);
-	assert.deepEqual(fast.compat.openRouterRouting, { sort: "throughput" });
-	assert.equal(fast.compat.thinkingFormat, "openrouter");
-	assert.deepEqual(fast.samplingParams, { top_p: 0.9, service_tier: "priority" });
-	const plain = models.find((model) => model.id === "@pi-preset/plain") as Record<string, any>;
-	assert.equal(plain.requestModelId, "vendor/model");
-	assert.deepEqual(plain.compat.openRouterRouting, { sort: "price", zdr: true });
-	const missing = models.find((model) => model.id === "@pi-preset/missing") as Record<string, any>;
-	assert.equal(missing.requestModelId, "vendor/absent");
-	assert.equal(missing.reasoning, false);
+	assert.equal(fast.thinkingLevels.includes("high"), true);
+	const fastTarget = fast.target as Record<string, any>;
+	assert.deepEqual(fastTarget.compat.openRouterRouting, { sort: "throughput" });
+	assert.equal(fastTarget.compat.thinkingFormat, "openrouter");
+	assert.deepEqual(fastTarget.samplingParams, { top_p: 0.9, service_tier: "priority" });
+	const plain = virtuals.find((entry) => entry.id === "@pi-preset/plain")!;
+	assert.equal(plain.target.id, "vendor/model");
+	assert.deepEqual((plain.target as Record<string, any>).compat.openRouterRouting, { sort: "price", zdr: true });
+	const missing = virtuals.find((entry) => entry.id === "@pi-preset/missing")!;
+	assert.equal(missing.target.id, "vendor/absent");
+	assert.equal(missing.thinkingLevels.length, 1);
 	assert.equal(missing.contextWindow, 128000);
+	const targets = localPresetTargets(catalog as never, config);
+	assert.equal(targets.get("vendor/model:nitro")?.id, "vendor/model:nitro");
+	assert.equal(synthesizeModels(catalog as never, [], config).some((model) => model.id.startsWith("@pi-preset/")), false);
 });
 
-test("offlineModels rebuilds local presets and drops removed ones", () => {
+test("offlineModels drops local preset entries from the chat catalog", () => {
 	const config = normalizeConfig({
 		localPresets: { fast: { model: "vendor/model", suffix: ":nitro" } },
 	});
 	const stored = [
 		{ id: "vendor/model", name: "Model", compat: {}, samplingParams: { service_tier: "priority" } },
-		{ id: "@pi-preset/fast", name: "@pi-preset/fast", requestModelId: "old" },
-		{ id: "@pi-preset/gone", name: "@pi-preset/gone", requestModelId: "old" },
+		{ id: "@pi-preset/fast", name: "@pi-preset/fast" },
+		{ id: "@pi-preset/gone", name: "@pi-preset/gone" },
 	] as never;
 	const models = offlineModels(stored, [], config);
-	const fast = models.find((model) => model.id === "@pi-preset/fast") as Record<string, any>;
-	assert.equal(fast.requestModelId, "vendor/model:nitro");
-	assert.equal(models.filter((model) => model.id === "@pi-preset/fast").length, 1);
-	assert.equal(models.some((model) => model.id === "@pi-preset/gone"), false);
+	assert.equal(models.some((model) => model.id.startsWith("@pi-preset/")), false);
+	assert.equal(models.some((model) => model.id === "vendor/model"), true);
 });
 
 test("stored merges skip local presets and reapply leaves them unchanged", () => {
@@ -488,8 +489,9 @@ test("anchorEnabledModels leaves local preset patterns unchanged", () => {
 	]);
 });
 
-test("syncLocalPresetPatterns adds and removes exact patterns", () => {
+test("syncLocalPresetPatterns rewrites legacy local preset patterns", () => {
 	const patterns = [
+		"openrouter/@pi-preset/keep",
 		"openrouter/@pi-preset/keep{,:*}",
 		"openrouter/@pi-preset/drop",
 		"openrouter/@pi-preset/drop{,:*}",
@@ -497,12 +499,13 @@ test("syncLocalPresetPatterns adds and removes exact patterns", () => {
 		"openrouter/other/model{,:*}",
 	];
 	const [next, changed] = syncLocalPresetPatterns(patterns, ["keep", "new"]);
-	assert.equal(changed, 3);
+	assert.equal(changed, 6);
 	assert.deepEqual(next, [
-		"openrouter/@pi-preset/keep{,:*}",
-		"openrouter/@pi-preset/*",
+		"openrouter-presets/@pi-preset/keep",
+		"openrouter-presets/@pi-preset/keep{,:*}",
+		"openrouter-presets/@pi-preset/*",
 		"openrouter/other/model{,:*}",
-		"openrouter/@pi-preset/new{,:*}",
+		"openrouter-presets/@pi-preset/new{,:*}",
 	]);
 	const [same, none] = syncLocalPresetPatterns(next, ["keep", "new"]);
 	assert.equal(none, 0);
@@ -536,8 +539,7 @@ test("normalizeLocalPresets keeps explicit auto tier and drops empty or invalid 
 			samplingParams: { service_tier: "flex" },
 		},
 	];
-	const models = synthesizeModels(catalog as never, [], config);
-	const forced = models.find((model) => model.id === "@pi-preset/forced") as Record<string, any>;
+	const forced = localPresetVirtualModels(catalog as never, config).find((entry) => entry.id === "@pi-preset/forced")!;
 	assert.equal(forced.samplingParams?.service_tier, undefined);
 });
 
@@ -573,9 +575,9 @@ test("synthesizeModels leaves the source catalog unchanged", () => {
 test("syncLocalPresetPatterns handles names with glob characters", () => {
 	const [added, addCount] = syncLocalPresetPatterns([], ["a*b"]);
 	assert.equal(addCount, 1);
-	assert.deepEqual(added, ["openrouter/@pi-preset/a*b{,:*}"]);
+	assert.deepEqual(added, ["openrouter-presets/@pi-preset/a*b{,:*}"]);
 	const [removed, removeCount] = syncLocalPresetPatterns(
-		["openrouter/@pi-preset/a*b", "openrouter/@pi-preset/a*b{,:*}"],
+		["openrouter-presets/@pi-preset/a*b", "openrouter-presets/@pi-preset/a*b{,:*}"],
 		[],
 	);
 	assert.equal(removeCount, 2);
@@ -634,9 +636,9 @@ test("a local preset strict value beats the model and global values", () => {
 		modelStrictTools: { "vendor/model": true },
 		localPresets: { p: { model: "vendor/model", strictTools: false } },
 	};
-	const models = synthesizeModels([{ id: "vendor/model", compat: { supportsStrictMode: true } } as never], [], config);
-	const preset = models.find((m) => m.id === "@pi-preset/p");
-	assert.equal((preset?.compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
+	const virtuals = localPresetVirtualModels([{ id: "vendor/model", compat: { supportsStrictMode: true } } as never], config);
+	const preset = virtuals.find((entry) => entry.id === "@pi-preset/p");
+	assert.equal(((preset?.target as Record<string, any>).compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
 });
 
 test("a local preset ignores the target model strict value", () => {
@@ -646,7 +648,7 @@ test("a local preset ignores the target model strict value", () => {
 		modelStrictTools: { "vendor/model": true },
 		localPresets: { p: { model: "vendor/model" } },
 	};
-	const models = synthesizeModels([{ id: "vendor/model", compat: { supportsStrictMode: true } } as never], [], config);
-	const preset = models.find((m) => m.id === "@pi-preset/p");
-	assert.equal((preset?.compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
+	const virtuals = localPresetVirtualModels([{ id: "vendor/model", compat: { supportsStrictMode: true } } as never], config);
+	const preset = virtuals.find((entry) => entry.id === "@pi-preset/p");
+	assert.equal(((preset?.target as Record<string, any>).compat as { supportsStrictMode?: boolean }).supportsStrictMode, false);
 });

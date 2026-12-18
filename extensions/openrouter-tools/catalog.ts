@@ -19,12 +19,14 @@ import {
 	resolveRequestModel,
 	synthesizeModels,
 	fetchDecisionModels,
+	localPresetTargets,
 	type PresetInfo,
 } from "./config.js";
 import { requestJson } from "./http.js";
 
 let currentChat: ProviderModelConfig[] = [];
 let currentClassifiers: ProviderModelConfig[] = [];
+let currentTargetIds = new Set<string>();
 let lastPresets: PresetInfo[] | undefined;
 
 const OPENROUTER_USER_MODELS_TIMEOUT_MS = 15_000;
@@ -145,6 +147,11 @@ export async function fetchPresets(context: RefreshModelsContext): Promise<Prese
 	return presets;
 }
 
+function hideTargets(models: ProviderModelConfig[]): ProviderModelConfig[] {
+	if (currentTargetIds.size === 0) return models;
+	return models.filter((model) => !currentTargetIds.has(model.id));
+}
+
 /** Create the OpenRouter provider with routing settings applied to its catalog. */
 export function createOpenRouterProvider(): Provider {
 	const base = openrouterProvider();
@@ -179,10 +186,14 @@ export function createOpenRouterProvider(): Provider {
 		getAllModels: () =>
 			[...(currentClassifiers.length > 0 ? currentClassifiers : classifierModels(nonChatModels() as ProviderModelConfig[], [], [])), ...currentChat] as never,
 		refreshModelsAuth: base.refreshModelsAuth,
-		filterModels: base.filterModels ? (models, credential) => base.filterModels!(models as never, credential) as never : undefined,
-		filterAllModels: base.filterAllModels
-			? (models, credential) => base.filterAllModels!(models as never, credential) as never
-			: undefined,
+		filterModels: (models, credential) => {
+			const visible = hideTargets(models as unknown as ProviderModelConfig[]);
+			return (base.filterModels ? base.filterModels(visible as never, credential) : visible) as never;
+		},
+		filterAllModels: (models, credential) => {
+			const visible = hideTargets(models as unknown as ProviderModelConfig[]);
+			return (base.filterAllModels ? base.filterAllModels!(visible as never, credential) : visible) as never;
+		},
 		stream: (model, context, options) => base.stream(resolveRequestModel(model) as never, context, options as never),
 		streamSimple: (model, context, options) =>
 			base.streamSimple(resolveRequestModel(model) as never, context, options),
@@ -244,16 +255,21 @@ export function createOpenRouterProvider(): Provider {
 					baseUrl: loose.baseUrl ?? BASE_URL,
 				};
 			}) as unknown as ProviderModelConfig[];
+			const targets = localPresetTargets(chat, config);
+			const targetIds = new Set(targets.keys());
+			const visibleChat = chat.filter((model) => !targetIds.has(model.id));
+			// Keep the hidden targets in the provider catalog so a routed request can
+			// resolve them. The filter wrappers hide them from the picker.
+			currentChat = [...visibleChat, ...targets.values()];
+			currentTargetIds = targetIds;
 			const classifiers = classifierModels(nonChatModels() as ProviderModelConfig[], currentClassifiers, storedAll);
-			const allModels = [...classifiers, ...chat] as never;
+			const allModels = [...classifiers, ...visibleChat] as never;
 
-			// Set the catalog directly. A publish can drop when a newer refresh
-			// supersedes this one before the queued publication runs.
-			currentChat = chat;
 			await context.publish({
 				persist: { models: allModels, checkedAt: Date.now() },
 				update: () => {
-					currentChat = chat;
+					currentChat = [...visibleChat, ...targets.values()];
+					currentTargetIds = targetIds;
 				},
 			});
 		},

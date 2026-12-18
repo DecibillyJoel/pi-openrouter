@@ -119,7 +119,7 @@ On session start, the extension rewrites each `openrouter/<model>` entry in `ena
 
 ## Local presets
 
-A local preset is an alias for one model slug. The model list shows it as `@pi-preset/<name>`. The preset sets its own suffix, service tier and routing fields. The resolver applies the global settings and the preset overrides only. It ignores per-model overrides for the target model.
+A local preset is a virtual model for one model slug. The model list shows it as `@pi-preset/<name>` under the provider `openrouter-presets`. The preset sets its own suffix, service tier and routing fields. The resolver applies the global settings and the preset overrides only. It ignores per-model overrides for the target model.
 
 | Key | Meaning |
 | --- | --- |
@@ -147,9 +147,9 @@ Example preset:
 
 A preset name is non-empty and contains no whitespace and no `/`. The target picker skips `@preset/` and `@pi-preset/` ids.
 
-The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. A broad glob stays unchanged.
+The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter-presets/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. It also rewrites an earlier `openrouter/@pi-preset/<name>` pattern to the new provider. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. A broad glob stays unchanged.
 
-The extension sends the target slug with the resolved suffix in the request. The model list and the session records keep the `@pi-preset/<name>` id.
+The extension registers one virtual model for each preset on load, on each settings save and on session start. The virtual model routes to a hidden target entry on the `openrouter` provider. That target entry carries the preset suffix, service tier, routing fields and strict tool value, and the picker hides it. The model list and the session records keep the `@pi-preset/<name>` id, so a resumed session restores the preset itself. A session that recorded the old `openrouter/@pi-preset/<name>` id warns once on resume and falls back to the default model.
 
 ## Strict tools
 

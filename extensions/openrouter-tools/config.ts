@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
@@ -14,6 +15,9 @@ export const PROVIDER = "openrouter";
 
 /** The id prefix for local preset models. */
 export const LOCAL_PRESET_PREFIX = "@pi-preset/";
+
+/** The provider id that lists the local preset virtual models. */
+export const LOCAL_PRESET_PROVIDER = "openrouter-presets";
 
 /** Service tiers the UI offers. */
 export const SERVICE_TIERS = ["auto", "default", "flex", "priority", "ultrafast"] as const;
@@ -662,13 +666,13 @@ function localPresetModel(
 	config: OpenRouterConfig,
 	catalogIds: ReadonlySet<string>,
 ): ProviderModelConfig {
-	const id = `${LOCAL_PRESET_PREFIX}${name}`;
+	const id = localPresetRequestModel(config, preset, catalogIds);
 	const base = (
 		source
-			? { ...source, id, name: id }
+			? { ...source, id, name }
 			: {
 					id,
-					name: id,
+					name,
 					reasoning: false,
 					input: ["text"],
 					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -676,7 +680,6 @@ function localPresetModel(
 					maxTokens: 8192,
 				}
 	) as unknown as AliasModel;
-	base.requestModelId = localPresetRequestModel(config, preset, catalogIds);
 	if (base.compat) base.compat = { ...base.compat };
 	if (base.samplingParams) base.samplingParams = { ...base.samplingParams };
 	clearAliasOverrides(base);
@@ -688,6 +691,61 @@ function localPresetModel(
 	const tier = localPresetTier(config, preset);
 	if (tier !== "auto") base.samplingParams = { ...(base.samplingParams ?? {}), service_tier: tier };
 	return base as unknown as ProviderModelConfig;
+}
+
+/** Build the hidden physical target model for each local preset. The key is the target id. */
+export function localPresetTargets(
+	catalog: readonly ProviderModelConfig[],
+	config: OpenRouterConfig,
+): Map<string, ProviderModelConfig> {
+	return new Map(localPresetVirtualModels(catalog, config).map((entry) => [entry.target.id, entry.target]));
+}
+
+/** One virtual model definition for a local preset. */
+export interface PresetVirtualModel {
+	provider: string;
+	id: string;
+	name: string;
+	thinkingLevels: readonly string[];
+	contextWindow: number;
+	maxTokens: number;
+	input: readonly ("text" | "image")[];
+	target: ProviderModelConfig;
+}
+
+const EXTENDED_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+/** Build the virtual model definitions for the local presets. */
+export function localPresetVirtualModels(
+	catalog: readonly ProviderModelConfig[],
+	config: OpenRouterConfig,
+): PresetVirtualModel[] {
+	const catalogIds = new Set(catalog.map((model) => model.id));
+	for (const id of [...catalogIds]) catalogIds.add(stripRoutingSuffixes(id));
+	const sourceById = new Map<string, ProviderModelConfig>();
+	for (const model of catalog) {
+		if (!sourceById.has(model.id)) sourceById.set(model.id, model);
+	}
+	const result: PresetVirtualModel[] = [];
+	for (const [name, preset] of Object.entries(config.localPresets)) {
+		const target = localPresetModel(name, preset, sourceFor(sourceById, preset.model), config, catalogIds);
+		const reasoning = (target as unknown as { reasoning?: boolean }).reasoning;
+		const levels = reasoning ? [...EXTENDED_THINKING_LEVELS] : ["off"];
+		const input = ((target as unknown as { input?: string[] }).input ?? ["text"]).filter(
+			(item): item is "text" | "image" => item === "text" || item === "image",
+		);
+		result.push({
+			provider: LOCAL_PRESET_PROVIDER,
+			id: `${LOCAL_PRESET_PREFIX}${name}`,
+			name: `${LOCAL_PRESET_PREFIX}${name}`,
+			thinkingLevels: levels,
+			contextWindow: (target as unknown as { contextWindow?: number }).contextWindow ?? 0,
+			maxTokens: (target as unknown as { maxTokens?: number }).maxTokens ?? 0,
+			input: input.length > 0 ? input : ["text"],
+			target,
+		});
+	}
+	return result;
 }
 
 /** Apply routing settings to catalog models and append preset models. */
@@ -713,13 +771,6 @@ export function synthesizeModels(catalog: readonly ProviderModelConfig[], preset
 		const exact = preset.modelId ? sourceById.get(preset.modelId) : undefined;
 		const stripped = preset.modelId ? sourceById.get(stripRoutingSuffixes(preset.modelId)) : undefined;
 		models.push(applyModelSettings(presetModel(preset, exact ?? stripped), config, catalogIds, { keepId: true }));
-		seen.add(id);
-	}
-	for (const [name, preset] of Object.entries(config.localPresets)) {
-		const id = `${LOCAL_PRESET_PREFIX}${name}`;
-		if (seen.has(id)) continue;
-		const source = sourceFor(sourceById, preset.model);
-		models.push(localPresetModel(name, preset, source, config, catalogIds));
 		seen.add(id);
 	}
 	return models;
@@ -861,7 +912,13 @@ export function offlineModels(stored: readonly ProviderModelConfig[], presets: r
 	return synthesized;
 }
 
-const SETTINGS_PATH = join(homedir(), ".pi", "agent", "settings.json");
+/** Read the settings file shim used by the sync and async readers. */
+function settingsPath(): string {
+	const dir = process.env.PI_CODING_AGENT_DIR?.trim();
+	return join(dir || join(homedir(), ".pi", "agent"), "settings.json");
+}
+
+const SETTINGS_PATH = settingsPath();
 
 async function readSettings(): Promise<Record<string, unknown>> {
 	try {
@@ -877,6 +934,17 @@ async function readSettings(): Promise<Record<string, unknown>> {
 export async function loadConfig(): Promise<OpenRouterConfig> {
 	const settings = await readSettings();
 	return normalizeConfig(settings.openrouter);
+}
+
+/** Read the OpenRouter settings block without async calls. */
+export function loadConfigSync(): OpenRouterConfig {
+	try {
+		const text = readFileSync(settingsPath(), "utf8");
+		const parsed: unknown = JSON.parse(text);
+		return normalizeConfig(isRecord(parsed) ? (parsed as Record<string, unknown>).openrouter : undefined);
+	} catch {
+		return normalizeConfig(undefined);
+	}
 }
 
 /** Save the OpenRouter settings block and keep every other settings key. */
@@ -915,18 +983,24 @@ export function syncLocalPresetPatterns(patterns: unknown, names: readonly strin
 	if (!Array.isArray(patterns)) return [patterns, 0];
 	const known = new Set(names);
 	const forms = (name: string) => [
-		`${PROVIDER}/${LOCAL_PRESET_PREFIX}${name}`,
-		`${PROVIDER}/${LOCAL_PRESET_PREFIX}${name}{,:*}`,
+		`${LOCAL_PRESET_PROVIDER}/${LOCAL_PRESET_PREFIX}${name}`,
+		`${LOCAL_PRESET_PROVIDER}/${LOCAL_PRESET_PREFIX}${name}{,:*}`,
 	];
+	const prefixes = [`${LOCAL_PRESET_PROVIDER}/${LOCAL_PRESET_PREFIX}`, `${PROVIDER}/${LOCAL_PRESET_PREFIX}`];
 	let changed = 0;
 	const next: unknown[] = [];
 	for (const pattern of patterns) {
-		const prefix = `${PROVIDER}/${LOCAL_PRESET_PREFIX}`;
-		if (typeof pattern === "string" && pattern.startsWith(prefix)) {
+		const prefix = typeof pattern === "string" ? prefixes.find((item) => pattern.startsWith(item)) : undefined;
+		if (prefix !== undefined && typeof pattern === "string") {
 			const rest = pattern.slice(prefix.length);
 			const exact = rest.endsWith("{,:*}") ? rest.slice(0, -"{,:*}".length) : rest;
 			if (exact !== "*" && !known.has(exact)) {
 				changed++;
+				continue;
+			}
+			if (prefix !== prefixes[0]) {
+				changed++;
+				next.push(`${LOCAL_PRESET_PROVIDER}/${LOCAL_PRESET_PREFIX}${pattern.slice(prefix.length)}`);
 				continue;
 			}
 		}
