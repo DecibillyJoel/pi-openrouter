@@ -442,3 +442,35 @@ test("the OpenRouter menu shows the strict tool rows", async () => {
 	await commands.openrouter.handler("", ctx);
 	assert.deepEqual(offered[1], ["(global default)", "false", "true"]);
 });
+
+test("the routing rows show the new value after a field edit", async () => {
+	const offered: string[][] = [];
+	const ctx = makeUiCtx(
+		["allow_fallbacks: (unset)", "true", "max_price: (unset)", "Back"],
+		[],
+		[],
+		offered,
+	);
+	const result = await editRouting(ctx, "Routing", {}, false);
+	assert.equal(result.max_price, undefined);
+	assert.ok(
+		offered.some((options) => options.includes("allow_fallbacks: true")),
+		"the row list shows the edited field value",
+	);
+});
+
+test("the local preset rows show the new model after the picker returns", async () => {
+	const offered: string[][] = [];
+	const ctx: any = makeUiCtx(
+		["Model: start/model", "vendor/model", "Back"],
+		[],
+		[],
+		offered,
+	);
+	const preset = await editLocalPreset(ctx, "Local preset", "fast", { model: "start/model" });
+	assert.equal(preset?.model, "vendor/model");
+	assert.ok(
+		offered.some((options) => options.includes("Model: vendor/model")),
+		"the row list shows the model that the picker returned",
+	);
+});
