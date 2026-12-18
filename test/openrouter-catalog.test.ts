@@ -1,5 +1,19 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier.startsWith(".") && specifier.endsWith(".js")) {
+			try {
+				return nextResolve(specifier, context);
+			} catch {
+				return nextResolve(`${specifier.slice(0, -3)}.ts`, context);
+			}
+		}
+		return nextResolve(specifier, context);
+	},
+});
 import {
 	classifierEntryFromDecision,
 	mergeClassifierModels,
@@ -169,4 +183,33 @@ test("mergeClassifierModels returns the live list plus missing static entries", 
 	assert.equal(jev.name, "API Jev");
 	assert.equal(gemini.name, "API Gemini Decision 2");
 	assert.equal(merged[merged.length - 1].id, "~typesafe/jev-latest");
+});
+
+test("a stored classifier survives the offline refresh", async () => {
+	const { createOpenRouterProvider } = await import("../extensions/openrouter-tools/catalog.ts");
+	const provider = createOpenRouterProvider();
+	const stored = [
+		{
+			id: "google/gemini-decision-2",
+			name: "Gemini Decision 2",
+			type: "classifier",
+			provider: "openrouter",
+			api: "typesafe-system-one",
+			baseUrl: "https://openrouter.ai/api/v1",
+			input: ["text"],
+			contextWindow: 262144,
+			cost: { input: 0.1, output: 0, cacheRead: 0, cacheWrite: 0 },
+		},
+	] as any;
+	await provider.refreshModels!({
+		allowNetwork: false,
+		stored: { models: stored },
+		publish: async () => {},
+		credential: undefined,
+		force: undefined,
+		signal: undefined,
+		baseUrl: undefined,
+	} as never);
+	const ids = ((provider.getAllModels?.() ?? provider.getModels()) as any[]).map((model) => model.id);
+	assert.ok(ids.includes("google/gemini-decision-2"), "stored classifier is in getAllModels after an offline refresh");
 });

@@ -200,6 +200,10 @@ export function createOpenRouterProvider(): Provider {
 			const config = await loadConfig();
 			let synthesized: ProviderModelConfig[];
 			const storedAll = (context.stored?.models ?? []) as unknown as ProviderModelConfig[];
+			if (currentClassifiers.length === 0) {
+				const storedClassifiers = storedAll.filter((model) => model.type === "classifier");
+				if (storedClassifiers.length > 0) currentClassifiers = storedClassifiers;
+			}
 
 			if (context.allowNetwork) {
 				const catalog = await personalizeOpenRouterCatalog(base.getModels(), context);

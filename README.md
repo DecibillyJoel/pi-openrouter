@@ -181,6 +181,8 @@ The extension also fetches `GET /models?output_modalities=decisions` with the sa
 
 The live list unions with the 48 static classifier entries in the pi-ai catalog. A live entry wins on the same id, so a new model appears without a pi-ai release. A model that the route drops stays in the list. When the request fails or no key exists, the extension keeps the stored classifier list. When no stored list exists, the static entries remain.
 
+On session start the extension runs a forced refresh of the OpenRouter catalog. The forced refresh fetches the model lists and the decisions list again. A failed refresh keeps the stored catalog. The offline pass also seeds the classifier list from the stored classifiers. Stored classifiers then appear before the network answer.
+
 ## OpenRouter request tool
 
 `openrouter_request` sends one request to `https://openrouter.ai/api/v1`.

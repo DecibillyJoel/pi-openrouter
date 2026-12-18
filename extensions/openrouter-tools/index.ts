@@ -74,7 +74,12 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerProvider(createOpenRouterProvider());
 
-	pi.on("session_start", async () => {
+	pi.on("session_start", async (_event, ctx) => {
+		try {
+			await ctx.modelRegistry.refresh({ providers: [PROVIDER], allowNetwork: true, force: true });
+		} catch {
+			// A failed refresh keeps the stored catalog. The guards still work with it.
+		}
 		try {
 			const path = join(homedir(), ".pi", "agent", "settings.json");
 			const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
