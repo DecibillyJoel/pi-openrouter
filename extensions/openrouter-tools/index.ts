@@ -21,6 +21,7 @@ import {
 	normalizeRouting,
 	normalizeSuffix,
 	saveConfig,
+	syncLocalPresetPatterns,
 	type OpenRouterConfig,
 	type ServiceTier,
 } from "./config.js";
@@ -87,9 +88,11 @@ export default function (pi: ExtensionAPI) {
 			const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
 			if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
 			const settings = parsed as Record<string, unknown>;
-			const [anchored, changed] = anchorEnabledModels(settings.enabledModels, await loadConfig());
-			if (changed > 0) {
-				settings.enabledModels = anchored;
+			const config = await loadConfig();
+			const [anchored, anchoredCount] = anchorEnabledModels(settings.enabledModels, config);
+			const [synced, syncedCount] = syncLocalPresetPatterns(anchored, Object.keys(config.localPresets));
+			if (anchoredCount + syncedCount > 0) {
+				settings.enabledModels = synced;
 				await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 			}
 			syncVirtualPresets();
