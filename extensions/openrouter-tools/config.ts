@@ -880,10 +880,94 @@ export async function fetchDecisionModels(context: {
 }
 
 /** Dollars per token to dollars per million tokens. */
-function perMillionCost(value: unknown): number {
+function perMillionCost(value: unknown, fallback = 0): number {
 	const text = typeof value === "string" ? value : value == null ? "" : String(value);
 	const perToken = Number.parseFloat(text);
-	return perToken >= 0 ? Number((perToken * 1_000_000).toFixed(6)) : 0;
+	return Number.isFinite(perToken) && perToken >= 0 ? Number((perToken * 1_000_000).toFixed(6)) : fallback;
+}
+
+/** Map one OpenRouter pricing block to a pi cost record. */
+export function openRouterCost(pricing: Record<string, unknown>): Record<string, unknown> {
+	const base = {
+		input: perMillionCost(pricing.prompt, 0),
+		output: perMillionCost(pricing.completion, 0),
+		cacheRead: perMillionCost(pricing.input_cache_read, 0),
+		cacheWrite: perMillionCost(pricing.input_cache_write, 0),
+	};
+	const overrides = Array.isArray(pricing.overrides) ? pricing.overrides : [];
+	const tiers = overrides.flatMap((raw) => {
+		if (!isRecord(raw)) return [];
+		const override = raw;
+		if (
+			override.min_prompt_tokens === undefined ||
+			override.utc_start !== undefined ||
+			override.utc_end !== undefined ||
+			override.utc_days !== undefined
+		) {
+			return [];
+		}
+		return [
+			{
+				inputTokensAbove: override.min_prompt_tokens,
+				input: perMillionCost(override.prompt, base.input),
+				output: perMillionCost(override.completion, base.output),
+				cacheRead: perMillionCost(override.input_cache_read, base.cacheRead),
+				cacheWrite: perMillionCost(override.input_cache_write, base.cacheWrite),
+			},
+		];
+	});
+	return tiers.length > 0 ? { ...base, tiers } : base;
+}
+
+/** Default max tokens for a live chat row without a completion limit. */
+const DEFAULT_LIVE_MAX_TOKENS = 8192;
+
+function positiveNumber(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** Map one row from the account model list to a pi chat entry. */
+export function chatEntryFromUserModel(raw: unknown): ProviderModelConfig | undefined {
+	if (!isRecord(raw)) return undefined;
+	const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : undefined;
+	if (!id) return undefined;
+	const architecture = isRecord(raw.architecture) ? raw.architecture : {};
+	const outputModalities = Array.isArray(architecture.output_modalities)
+		? architecture.output_modalities
+		: Array.isArray(raw.output_modalities)
+			? raw.output_modalities
+			: [];
+	if (!outputModalities.includes("text")) return undefined;
+	const inputModalities = Array.isArray(architecture.input_modalities)
+		? architecture.input_modalities
+		: Array.isArray(raw.input_modalities)
+			? raw.input_modalities
+			: [];
+	const input = inputModalities.filter((item): item is "text" | "image" => item === "text" || item === "image");
+	const supportedParameters = Array.isArray(raw.supported_parameters) ? raw.supported_parameters : [];
+	const reasoning =
+		raw.reasoning === true ||
+		isRecord(raw.reasoning) ||
+		supportedParameters.includes("reasoning") ||
+		supportedParameters.includes("include_reasoning");
+	const topProvider = isRecord(raw.top_provider) ? raw.top_provider : {};
+	const pricing = isRecord(raw.pricing) ? raw.pricing : {};
+	const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : id;
+	const contextWindow = positiveNumber(topProvider.context_length) ?? positiveNumber(raw.context_length) ?? 0;
+	const maxTokens = positiveNumber(topProvider.max_completion_tokens) ?? DEFAULT_LIVE_MAX_TOKENS;
+	return {
+		id,
+		name,
+		type: "chat",
+		provider: PROVIDER,
+		api: "openai-completions",
+		baseUrl: BASE_URL,
+		reasoning,
+		input: input.length > 0 ? input : ["text"],
+		contextWindow,
+		maxTokens,
+		cost: openRouterCost(pricing),
+	} as unknown as ProviderModelConfig;
 }
 
 /** Map one row from the images model list to a pi image model entry. */

@@ -15,6 +15,8 @@ import {
 	REQUEST_TIMEOUT_MS,
 	loadConfig,
 	loadConfigSync,
+	openRouterCost,
+	chatEntryFromUserModel,
 	classifierModels,
 	imageModels,
 	mergeStoredChatModels,
@@ -47,43 +49,6 @@ function openrouterProvider(): Provider {
 	return provider as Provider;
 }
 
-function perMillion(value: unknown, fallback: number): number {
-	const text = typeof value === "string" ? value : value == null ? "" : String(value);
-	const perToken = Number.parseFloat(text);
-	return perToken >= 0 ? Number((perToken * 1_000_000).toFixed(6)) : fallback;
-}
-
-function openRouterCost(pricing: Record<string, unknown>): Record<string, unknown> {
-	const base = {
-		input: perMillion(pricing.prompt, 0),
-		output: perMillion(pricing.completion, 0),
-		cacheRead: perMillion(pricing.input_cache_read, 0),
-		cacheWrite: perMillion(pricing.input_cache_write, 0),
-	};
-	const overrides = Array.isArray(pricing.overrides) ? pricing.overrides : [];
-	const tiers = overrides.flatMap((raw) => {
-		const override = raw as Record<string, unknown>;
-		if (
-			override.min_prompt_tokens === undefined ||
-			override.utc_start !== undefined ||
-			override.utc_end !== undefined ||
-			override.utc_days !== undefined
-		) {
-			return [];
-		}
-		return [
-			{
-				inputTokensAbove: override.min_prompt_tokens,
-				input: perMillion(override.prompt, base.input),
-				output: perMillion(override.completion, base.output),
-				cacheRead: perMillion(override.input_cache_read, base.cacheRead),
-				cacheWrite: perMillion(override.input_cache_write, base.cacheWrite),
-			},
-		];
-	});
-	return tiers.length > 0 ? { ...base, tiers } : base;
-}
-
 async function personalizeOpenRouterCatalog(
 	catalog: readonly unknown[],
 	context: RefreshModelsContext,
@@ -106,11 +71,14 @@ async function personalizeOpenRouterCatalog(
 			allowed.set(raw.id, raw as Record<string, unknown>);
 		}
 	}
-	return catalog.flatMap((raw) => {
+	const known = new Set<string>();
+	const matched = catalog.flatMap((raw) => {
 		const model = raw as Record<string, unknown>;
+		const id = String(model.id);
+		known.add(id);
 		const type = model.type;
 		if (type && type !== "chat") return [raw];
-		const entry = allowed.get(String(model.id));
+		const entry = allowed.get(id);
 		if (!entry) return [];
 		const topProvider = (entry.top_provider ?? {}) as Record<string, unknown>;
 		const pricing = entry.pricing as Record<string, unknown> | undefined;
@@ -123,6 +91,11 @@ async function personalizeOpenRouterCatalog(
 			},
 		];
 	});
+	const liveOnly = [...allowed.entries()]
+		.filter(([id]) => !known.has(id))
+		.map(([, entry]) => chatEntryFromUserModel(entry))
+		.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+	return [...matched, ...liveOnly];
 }
 
 function credentialKey(context: RefreshModelsContext): string | undefined {

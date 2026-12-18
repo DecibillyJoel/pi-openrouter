@@ -171,7 +171,7 @@ The `Strict tools` menu row sets the global value. The `Per-model strict tools` 
 
 The extension refreshes the OpenRouter catalog through the provider wrapper. It fetches `GET /models/user` with your account key. That route lists the chat models your account can use.
 
-The answer fills the context window, the max tokens and the price per million tokens. A `401`, `403` or `404` answer falls back to the full catalog.
+The live chat list unions with the static chat entries in the pi-ai catalog. A live-only chat model becomes a catalog entry, and a live chat entry wins on the same id. The answer fills the context window, the max tokens and the price per million tokens. A `401`, `403` or `404` answer falls back to the full catalog.
 
 Then the extension fetches `GET /presets` and `GET /presets/<slug>`. Each preset becomes a model with the id `@preset/<slug>`. When the source model is missing, the preset has 128 000 context, 8 192 max tokens and zero cost. If the detail request fails, the extension keeps the stored preset model.
 

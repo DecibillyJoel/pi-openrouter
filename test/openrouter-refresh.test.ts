@@ -26,6 +26,7 @@ after(() => {
 });
 
 const { fetchPresets, createOpenRouterProvider } = await import("../extensions/openrouter-tools/catalog.ts");
+const { builtinProviders } = await import("@earendil-works/pi-ai/providers/all");
 
 function jsonResponse(body: unknown): Response {
 	return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
@@ -73,6 +74,146 @@ function decisionRow(id: string) {
 		pricing: { prompt: "0.0000001", completion: "0" },
 	};
 }
+
+function chatRow(id: string) {
+	return {
+		id,
+		name: `Live ${id}`,
+		context_length: 1048576,
+		architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
+		pricing: { prompt: "0.000000028", completion: "0.000000304", input_cache_read: "0.000000002" },
+		top_provider: { context_length: 1048576, max_completion_tokens: 943718 },
+		supported_parameters: ["reasoning", "tools"],
+		reasoning: { mandatory: false, default_enabled: true },
+	};
+}
+
+test("a live-only chat model appears in the catalog after a network refresh", async () => {
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return jsonResponse({ data: [chatRow("deepseek/deepseek-v4.1-flash-1214")] });
+			if (url.includes("/models?output_modalities=decisions")) return jsonResponse({ data: [] });
+			if (url.endsWith("/images/models")) return jsonResponse({ data: [] });
+			if (url.endsWith("/presets")) return jsonResponse({ data: [] });
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext());
+		},
+	);
+	const live = (provider.getModels() as unknown as Array<Record<string, any>>).find(
+		(model) => model.id === "deepseek/deepseek-v4.1-flash-1214",
+	);
+	assert.ok(live, "the live-only chat model is in the catalog");
+	assert.equal(live.provider, "openrouter");
+	assert.equal(live.api, "openai-completions");
+	assert.equal(live.reasoning, true);
+	assert.deepEqual(live.input, ["text", "image"]);
+	assert.equal(live.contextWindow, 1048576);
+	assert.equal(live.maxTokens, 943718);
+	assert.deepEqual(live.cost, { input: 0.028, output: 0.304, cacheRead: 0.002, cacheWrite: 0 });
+});
+
+test("a static chat model keeps its static metadata and takes live context and cost", async () => {
+	const builtin = builtinProviders().find((entry) => entry.id === "openrouter");
+	const staticModels = (builtin?.getModels() ?? []) as unknown as Array<Record<string, any>>;
+	const staticModel = staticModels.find((model) => typeof model.reasoning === "boolean") ?? staticModels[0];
+	assert.ok(staticModel, "the built-in OpenRouter catalog has a static chat model");
+	const row = {
+		...chatRow(staticModel.id),
+		pricing: { prompt: "0.000001", completion: "0.000002" },
+		top_provider: { context_length: 123456, max_completion_tokens: 4321 },
+	};
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return jsonResponse({ data: [row] });
+			if (url.includes("/models?output_modalities=decisions")) return jsonResponse({ data: [] });
+			if (url.endsWith("/images/models")) return jsonResponse({ data: [] });
+			if (url.endsWith("/presets")) return jsonResponse({ data: [] });
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext());
+		},
+	);
+	const updated = (provider.getModels() as unknown as Array<Record<string, any>>).find(
+		(model) => model.id === staticModel.id,
+	);
+	assert.ok(updated, "the static chat model remains in the catalog");
+	assert.equal(updated.name, staticModel.name);
+	assert.equal(updated.reasoning, staticModel.reasoning);
+	assert.deepEqual(updated.compat, staticModel.compat);
+	assert.equal(updated.contextWindow, 123456);
+	assert.equal(updated.maxTokens, 4321);
+	assert.equal(updated.cost.input, 1);
+	assert.equal(updated.cost.output, 2);
+});
+
+test("a live row without text output is not a chat model", async () => {
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) {
+				return jsonResponse({
+					data: [
+						{
+							id: "vendor/image-only",
+							name: "Image Only",
+							architecture: { input_modalities: ["text"], output_modalities: ["image"] },
+						},
+					],
+				});
+			}
+			if (url.includes("/models?output_modalities=decisions")) return jsonResponse({ data: [] });
+			if (url.endsWith("/images/models")) return jsonResponse({ data: [] });
+			if (url.endsWith("/presets")) return jsonResponse({ data: [] });
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext());
+		},
+	);
+	const ids = (provider.getModels() as unknown as Array<{ id: string }>).map((model) => model.id);
+	assert.equal(ids.includes("vendor/image-only"), false);
+});
+
+test("a stored chat-only model remains when the account list is unavailable", async () => {
+	const storedChat = {
+		id: "vendor/stored-chat",
+		name: "Stored Chat",
+		type: "chat",
+		provider: "openrouter",
+		api: "openai-completions",
+		baseUrl: "https://openrouter.ai/api/v1",
+		reasoning: true,
+		input: ["text"],
+		cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
+		contextWindow: 640000,
+		maxTokens: 32000,
+	};
+	const provider = createOpenRouterProvider();
+	await withFetch(
+		(url) => {
+			if (url.endsWith("/models/user")) return new Response("", { status: 404 });
+			if (url.includes("/models?output_modalities=decisions")) return jsonResponse({ data: [] });
+			if (url.endsWith("/images/models")) return jsonResponse({ data: [] });
+			if (url.endsWith("/presets")) return jsonResponse({ data: [] });
+			return new Response("not found", { status: 404 });
+		},
+		async () => {
+			await provider.refreshModels!(networkContext(undefined, [storedChat]));
+		},
+	);
+	const kept = (provider.getModels() as unknown as Array<Record<string, any>>).find(
+		(model) => model.id === "vendor/stored-chat",
+	);
+	assert.ok(kept, "the stored chat model remains in the catalog");
+	assert.equal(kept.contextWindow, storedChat.contextWindow);
+	assert.equal(kept.maxTokens, storedChat.maxTokens);
+	assert.deepEqual(kept.cost, storedChat.cost);
+});
 
 test("fetchPresets keeps a summary when its detail request fails", async () => {
 	let result;

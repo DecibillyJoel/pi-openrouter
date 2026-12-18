@@ -26,6 +26,7 @@ registerHooks({
 	},
 });
 import {
+	chatEntryFromUserModel,
 	classifierEntryFromDecision,
 	mergeClassifierModels,
 	mergeStoredChatModels,
@@ -155,6 +156,72 @@ test("mergeStoredChatModels appends stored chat models the catalog lacks", () =>
 	assert.equal(merged.length, 2);
 	assert.equal(merged[0].name, base.name);
 	assert.equal(merged[1].id, "new/model-1214");
+});
+
+const chatRow = {
+	id: "deepseek/deepseek-v4.1-flash-1214",
+	name: "DeepSeek: DeepSeek V4.1 Flash 1214",
+	context_length: 1048576,
+	architecture: { input_modalities: ["text", "image", "audio"], output_modalities: ["text"] },
+	pricing: { prompt: "0.000000028", completion: "0.000000304", input_cache_read: "0.000000002" },
+	top_provider: { context_length: 524288, max_completion_tokens: 943718 },
+	supported_parameters: ["tools"],
+	reasoning: false,
+};
+
+test("chatEntryFromUserModel maps a live chat row", () => {
+	const entry = chatEntryFromUserModel(chatRow) as any;
+	assert.equal(entry.id, "deepseek/deepseek-v4.1-flash-1214");
+	assert.equal(entry.name, "DeepSeek: DeepSeek V4.1 Flash 1214");
+	assert.equal(entry.type, "chat");
+	assert.equal(entry.provider, "openrouter");
+	assert.equal(entry.api, "openai-completions");
+	assert.equal(entry.baseUrl, "https://openrouter.ai/api/v1");
+	assert.deepEqual(entry.input, ["text", "image"]);
+	assert.equal(entry.reasoning, false);
+	assert.equal(entry.contextWindow, 524288);
+	assert.equal(entry.maxTokens, 943718);
+	assert.deepEqual(entry.cost, { input: 0.028, output: 0.304, cacheRead: 0.002, cacheWrite: 0 });
+});
+
+test("chatEntryFromUserModel detects reasoning from the row or the parameters", () => {
+	assert.equal((chatEntryFromUserModel({ ...chatRow, reasoning: true }) as any).reasoning, true);
+	assert.equal(
+		(chatEntryFromUserModel({ ...chatRow, supported_parameters: ["reasoning"] }) as any).reasoning,
+		true,
+	);
+	assert.equal(
+		(chatEntryFromUserModel({ ...chatRow, supported_parameters: ["include_reasoning"] }) as any).reasoning,
+		true,
+	);
+	assert.equal(
+		(chatEntryFromUserModel({ ...chatRow, supported_parameters: [] }) as any).reasoning,
+		false,
+	);
+});
+
+test("chatEntryFromUserModel falls back to the row context and a default max tokens", () => {
+	const entry = chatEntryFromUserModel({
+		...chatRow,
+		top_provider: {},
+		architecture: { input_modalities: [], output_modalities: ["text"] },
+	}) as any;
+	assert.deepEqual(entry.input, ["text"]);
+	assert.equal(entry.contextWindow, 1048576);
+	assert.equal(entry.maxTokens, 8192);
+});
+
+test("chatEntryFromUserModel skips rows without text output or without an id", () => {
+	assert.equal(
+		chatEntryFromUserModel({ ...chatRow, architecture: { output_modalities: ["image"] } }),
+		undefined,
+	);
+	assert.equal(
+		chatEntryFromUserModel({ ...chatRow, architecture: { output_modalities: ["audio", "video"] } }),
+		undefined,
+	);
+	assert.equal(chatEntryFromUserModel({ ...chatRow, architecture: {} }), undefined);
+	assert.equal(chatEntryFromUserModel({ ...chatRow, id: undefined }), undefined);
 });
 
 const decisionRow = {
