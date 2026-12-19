@@ -95,7 +95,7 @@ export default function (pi: ExtensionAPI) {
 				await writeFile(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 			}
 			const catalog = visibleChatModels();
-			syncVirtualPresets(config, catalog.length > 0 ? catalog : undefined);
+			syncVirtualPresets(config, catalog.length > 0 ? catalog : undefined, true);
 		} catch {
 			// Anchoring is best effort. The next settings save anchors the patterns.
 		}

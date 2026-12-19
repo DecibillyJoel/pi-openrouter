@@ -277,3 +277,28 @@ test("a stale refresh does not sync virtual presets after a newer publish", asyn
 	await staleRefresh;
 	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:floor`);
 });
+
+test("bindVirtualPresets registers again on a new runtime", async () => {
+	writeSettings(defaultPreset);
+	const presets = await import("../extensions/openrouter-tools/presets.ts");
+	const first = new Map<string, unknown>();
+	presets.bindVirtualPresets(
+		{
+			registerVirtualModel: (definition: Record<string, unknown>) =>
+				first.set(String(definition.id), definition),
+			unregisterVirtualModel: () => {},
+		} as never,
+		[baseModel] as never,
+	);
+	const second = new Map<string, unknown>();
+	presets.bindVirtualPresets(
+		{
+			registerVirtualModel: (definition: Record<string, unknown>) =>
+				second.set(String(definition.id), definition),
+			unregisterVirtualModel: () => {},
+		} as never,
+		[baseModel] as never,
+	);
+	assert.ok(first.get("@pi-preset/fast"));
+	assert.ok(second.get("@pi-preset/fast"));
+});

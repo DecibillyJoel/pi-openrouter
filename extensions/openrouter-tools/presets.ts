@@ -41,7 +41,11 @@ function builtinChatCatalog(): ProviderModelConfig[] {
 }
 
 /** Register one virtual model for each local preset, and remove the models of removed presets. */
-export function syncVirtualPresets(config?: OpenRouterConfig, catalog?: readonly ProviderModelConfig[]): void {
+export function syncVirtualPresets(
+	config?: OpenRouterConfig,
+	catalog?: readonly ProviderModelConfig[],
+	force = false,
+): void {
 	if (!host || typeof host.registerVirtualModel !== "function" || syncing) return;
 	syncing = true;
 	try {
@@ -57,7 +61,7 @@ export function syncVirtualPresets(config?: OpenRouterConfig, catalog?: readonly
 		}
 		for (const entry of definitions) {
 			const signature = presetSignature(entry);
-			if (signatures.get(entry.id) === signature) continue;
+			if (!force && signatures.get(entry.id) === signature) continue;
 			registerVirtualPreset(host, entry);
 			registered.add(entry.id);
 			signatures.set(entry.id, signature);
@@ -70,7 +74,10 @@ export function syncVirtualPresets(config?: OpenRouterConfig, catalog?: readonly
 /** Keep the extension API and register the virtual models for the current catalog. */
 export function bindVirtualPresets(pi: ExtensionAPI, catalog?: readonly ProviderModelConfig[]): void {
 	host = pi;
-	if (catalog) syncVirtualPresets(undefined, catalog);
+	// A new runtime starts with no virtual models. Register every preset again.
+	registered.clear();
+	signatures.clear();
+	if (catalog) syncVirtualPresets(undefined, catalog, true);
 }
 
 function registerVirtualPreset(api: ExtensionAPI, entry: PresetVirtualModel): void {
