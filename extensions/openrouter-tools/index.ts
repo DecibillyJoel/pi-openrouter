@@ -44,7 +44,6 @@ import {
 	resolveRouteTarget,
 	slugMatches,
 	type EndpointInfo,
-	type RouteTarget,
 } from "./reroute.js";
 import {
 	editLocalPresets,
@@ -74,19 +73,7 @@ async function fetchModelEndpoints(ctx: RerouteContext, modelId: string): Promis
 	return parseEndpoints(payload);
 }
 
-async function rerouteCandidates(
-	ctx: RerouteContext,
-	config: OpenRouterConfig,
-): Promise<{ target: RouteTarget; options: ReturnType<typeof rerouteOptions> } | undefined> {
-	const target = resolveRouteTarget(ctx.model, config);
-	if (!target) return undefined;
-	const endpoints = await fetchModelEndpoints(ctx, target.model);
-	const usage = typeof ctx.getContextUsage === "function" ? ctx.getContextUsage() : undefined;
-	const promptTokens = typeof usage?.tokens === "number" && usage.tokens > 0 ? usage.tokens : undefined;
-	return { target, options: rerouteOptions(endpoints, target, { promptTokens }) };
-}
-
-type RerouteResult = "applied" | "no-target" | "no-eligible";
+type RerouteResult = "applied" | "no-target" | "no-sort" | "no-eligible";
 
 async function rerouteAndAppend(
 	pi: ExtensionAPI,
@@ -94,24 +81,36 @@ async function rerouteAndAppend(
 	config: OpenRouterConfig,
 	generation: number,
 ): Promise<RerouteResult> {
-	const candidates = await rerouteCandidates(ctx, config);
-	if (!candidates) return "no-target";
-	if (candidates.options.length === 0) return "no-eligible";
-	const option = candidates.options[0];
+	const target = resolveRouteTarget(ctx.model, config);
+	if (!target) return "no-target";
+	if (!target.routing.sort) return "no-sort";
+	const endpoints = await fetchModelEndpoints(ctx, target.model);
+	const usage = typeof ctx.getContextUsage === "function" ? ctx.getContextUsage() : undefined;
+	const promptTokens = typeof usage?.tokens === "number" && usage.tokens > 0 ? usage.tokens : undefined;
+	const options = rerouteOptions(endpoints, target, { promptTokens });
+	if (options.length === 0) return "no-eligible";
+	const option = options[0];
 	pi.appendEntry(StickyEntryType, {
 		generation,
-		route: { slug: option.value, model: candidates.target.model, provider: option.endpoint.providerName },
+		route: { slug: option.value, model: target.model, provider: option.endpoint.providerName },
 	});
 	ctx.ui.notify(`OpenRouter rerouted to ${option.label} with sticky key -u${generation}.`, "info");
 	return "applied";
 }
 
 async function autoReroute(pi: ExtensionAPI, ctx: RerouteContext, config: OpenRouterConfig): Promise<void> {
-	const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation + 1;
+	const state = readStickyState(ctx.sessionManager?.getBranch?.() ?? []);
+	const generation = state.generation + 1;
 	try {
 		const result = await rerouteAndAppend(pi, ctx, config, generation);
 		if (result === "no-eligible") {
 			ctx.ui.notify("OpenRouter auto reroute: no eligible provider. The current routing stays.", "warning");
+		} else if (result === "no-sort" && state.route) {
+			pi.appendEntry(StickyEntryType, { generation });
+			ctx.ui.notify(
+				"OpenRouter auto reroute skipped: no sort is configured or implied. Cleared the provider pin.",
+				"info",
+			);
 		}
 	} catch (error) {
 		ctx.ui.notify(
@@ -412,6 +411,7 @@ export default function (pi: ExtensionAPI) {
 				const usage = ctx.getContextUsage();
 				const options = rerouteOptions(endpoints, target, {
 					promptTokens: typeof usage?.tokens === "number" && usage.tokens > 0 ? usage.tokens : undefined,
+					balancedFallback: target.routing.sort === undefined,
 				});
 				if (options.length === 0) {
 					ctx.ui.notify(`OpenRouter reroute: no eligible provider for ${target.model}.`, "warning");

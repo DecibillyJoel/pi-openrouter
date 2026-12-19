@@ -45,7 +45,7 @@ after(() => {
 const { parseEndpoints, resolveRouteTarget, eligibleEndpoints, sortEndpoints, rerouteOptions, tierAllows, describeEndpoint, formatPrice } = await import(
 	"../extensions/openrouter-tools/reroute.ts"
 );
-const { loadConfigSync } = await import("../extensions/openrouter-tools/config.ts");
+const { loadConfigSync, normalizeConfig } = await import("../extensions/openrouter-tools/config.ts");
 const { StickyEntryType, readStickyState, routeSlugForPayload } = await import(
 	"../extensions/openrouter-tools/unstick.ts"
 );
@@ -161,6 +161,59 @@ test("parseEndpoints converts prices to per-million and reads p50 metrics", () =
 	assert.equal(slow.throughputP50, null);
 });
 
+test("resolveRouteTarget infers sort from the effective suffix when sort is unset", () => {
+	const base = { routing: {}, localPresets: {} };
+	assert.equal(
+		resolveRouteTarget(
+			{ provider: "openrouter", id: "vendor/model" },
+			normalizeConfig({ ...base, defaultSuffix: ":nitro" }),
+		)?.routing.sort,
+		"throughput",
+	);
+	assert.equal(
+		resolveRouteTarget(
+			{ provider: "openrouter", id: "vendor/model" },
+			normalizeConfig({ ...base, defaultSuffix: ":floor" }),
+		)?.routing.sort,
+		"price",
+	);
+	assert.equal(
+		resolveRouteTarget(
+			{ provider: "openrouter", id: "vendor/model" },
+			normalizeConfig({ ...base, modelSuffixes: { "vendor/model": ":free" } }),
+		)?.routing.sort,
+		"throughput",
+	);
+	assert.equal(
+		resolveRouteTarget(
+			{ provider: "openrouter", id: "vendor/model" },
+			normalizeConfig({ routing: { sort: "latency" }, defaultSuffix: ":nitro" }),
+		)?.routing.sort,
+		"latency",
+	);
+	assert.equal(
+		resolveRouteTarget(
+			{ provider: "openrouter-presets", id: "@pi-preset/fast" },
+			normalizeConfig({ localPresets: { fast: { model: "vendor/model", suffix: ":floor" } } }),
+		)?.routing.sort,
+		"price",
+	);
+	assert.equal(
+		resolveRouteTarget(
+			{ provider: "openrouter-presets", id: "@pi-preset/free" },
+			normalizeConfig({ localPresets: { free: { model: "vendor/model:free" } } }),
+		)?.routing.sort,
+		"throughput",
+	);
+	assert.equal(
+		resolveRouteTarget(
+			{ provider: "openrouter-presets", id: "@pi-preset/fast" },
+			normalizeConfig({ localPresets: { fast: { model: "vendor/model", suffix: ":nitro", routing: { sort: "balanced" } } } }),
+		)?.routing.sort,
+		"balanced",
+	);
+});
+
 test("resolveRouteTarget reads the local preset model, routing and tier", () => {
 	const config = loadConfigSync();
 	const target = resolveRouteTarget({ provider: "openrouter-presets", id: "@pi-preset/fast" }, config);
@@ -239,6 +292,27 @@ test("sortEndpoints orders by throughput, latency and price", () => {
 	assert.equal(byPrice.at(-1), "fireworks/ultrafast");
 });
 
+test("sortEndpoints balanced ranks endpoints by the arithmetic routing score", () => {
+	const cheapSlow = endpoint({
+		tag: "cheap/slow",
+		pricing: { prompt: "0.00000001", completion: "0.00000002", input_cache_read: "0.000000001", request: "0" },
+		latency_last_30m: { p50: 1000 },
+		throughput_last_30m: { p50: 10 },
+	});
+	const fastExpensive = endpoint({
+		tag: "fast/expensive",
+		pricing: { prompt: "0.0000005", completion: "0.000001", input_cache_read: "0.0000001", request: "0" },
+		latency_last_30m: { p50: 100 },
+		throughput_last_30m: { p50: 1000 },
+	});
+	const missingMetrics = endpoint({ tag: "missing/metrics", latency_last_30m: null, throughput_last_30m: null });
+	const sorted = sortEndpoints(
+		parseEndpoints({ data: { endpoints: [cheapSlow, fastExpensive, missingMetrics] } }),
+		"balanced",
+	).map((item: any) => item.tag);
+	assert.deepEqual(sorted, ["fast/expensive", "cheap/slow", "missing/metrics"]);
+});
+
 test("sortEndpoints keeps the endpoint order when sort is unset", () => {
 	const endpoints = parseEndpoints(PAYLOAD);
 	assert.deepEqual(
@@ -301,6 +375,16 @@ test("session model change clears a pin for another model and keeps a pin for th
 		(await hook({ model: { provider: "openrouter-presets", id: "@pi-preset/fast" } }, harness.ctx)) ?? undefined,
 		undefined,
 	);
+});
+
+test("rerouteOptions uses balanced only when the manual fallback is requested", () => {
+	const config = normalizeConfig({});
+	const target = resolveRouteTarget({ provider: "openrouter", id: "deepseek/deepseek-v4.1-flash-1214" }, config)!;
+	const endpoints = parseEndpoints({ data: { endpoints: [...PAYLOAD.data.endpoints].reverse() } });
+	const plain = rerouteOptions(endpoints, target, { promptTokens: 300000 });
+	assert.equal(plain[0].value, "digitalocean");
+	const balanced = rerouteOptions(endpoints, target, { promptTokens: 300000, balancedFallback: true });
+	assert.equal(balanced[0].value, "modal/fast");
 });
 
 test("rerouteOptions returns at most 10 rows with metrics in the detail", () => {
@@ -471,20 +555,52 @@ test("/unstick rotates only the key and clears the route when autoReroute is fal
 	assert.equal(readStickyState(harness.ctx.sessionManager.getBranch()).route, undefined);
 });
 
-test("session_start runs auto reroute when enabled and skips it when disabled", async () => {
+test("session_start auto reroute pins only when a sort is configured or implied", async () => {
 	stubFetch(PAYLOAD);
-	writeSettings({ localPresets: { fast: { model: "deepseek/deepseek-v4.1-flash-1214" } } });
-	const branch: any[] = [];
-	const harness = await loadExtension(branch, undefined);
-	const sessionStart = harness.handlers.get("session_start")?.[0];
-	assert.ok(sessionStart);
-	await sessionStart({}, harness.ctx);
-	const sticky = harness.appended.filter((entry) => entry.customType === StickyEntryType);
-	assert.equal(sticky.length, 1);
-	assert.equal((sticky[0].data as any).route.slug, "modal/fast");
+	const noSort = await loadExtension([], {
+		localPresets: { fast: { model: "deepseek/deepseek-v4.1-flash-1214" } },
+	});
+	await noSort.handlers.get("session_start")?.[0]({}, noSort.ctx);
+	assert.equal(noSort.appended.filter((entry) => entry.customType === StickyEntryType).length, 0);
 
-	writeSettings({ autoReroute: false });
-	const disabled = await loadExtension([]);
+	const oldPinBranch: any[] = [
+		{
+			type: "custom",
+			id: "sticky-old",
+			customType: StickyEntryType,
+			data: { generation: 2, route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214" } },
+		},
+	];
+	const cleared = await loadExtension(oldPinBranch, {
+		localPresets: { fast: { model: "deepseek/deepseek-v4.1-flash-1214" } },
+	});
+	await cleared.handlers.get("session_start")?.[0]({}, cleared.ctx);
+	assert.deepEqual(cleared.appended.filter((entry) => entry.customType === StickyEntryType), [
+		{ customType: StickyEntryType, data: { generation: 3 } },
+	]);
+
+	const impliedSuffix = await loadExtension([], {
+		localPresets: { fast: { model: "deepseek/deepseek-v4.1-flash-1214", suffix: ":floor" } },
+	});
+	await impliedSuffix.handlers.get("session_start")?.[0]({}, impliedSuffix.ctx);
+	const impliedSticky = impliedSuffix.appended.filter((entry) => entry.customType === StickyEntryType);
+	assert.equal(impliedSticky.length, 1);
+	assert.equal((impliedSticky[0].data as any).route.slug, "modal/fast");
+
+	const explicitBalanced = await loadExtension([], {
+		localPresets: {
+			fast: { model: "deepseek/deepseek-v4.1-flash-1214", routing: { sort: "balanced" } },
+		},
+	});
+	await explicitBalanced.handlers.get("session_start")?.[0]({}, explicitBalanced.ctx);
+	const balancedSticky = explicitBalanced.appended.filter((entry) => entry.customType === StickyEntryType);
+	assert.equal(balancedSticky.length, 1);
+	assert.equal((balancedSticky[0].data as any).route.slug, "modal/fast");
+
+	const disabled = await loadExtension([], {
+		autoReroute: false,
+		localPresets: { fast: { model: "deepseek/deepseek-v4.1-flash-1214", suffix: ":nitro" } },
+	});
 	await disabled.handlers.get("session_start")?.[0]({}, disabled.ctx);
 	assert.equal(disabled.appended.filter((entry) => entry.customType === StickyEntryType).length, 0);
 	writeSettings({
@@ -495,6 +611,53 @@ test("session_start runs auto reroute when enabled and skips it when disabled", 
 				serviceTier: "ultrafast",
 				routing: { allow_fallbacks: true, sort: "throughput", max_price: { prompt: 0.3, completion: 1.5 } },
 			},
+		},
+	});
+});
+
+test("/reroute falls back to balanced when no sort is configured or implied", async () => {
+	stubFetch({ data: { endpoints: [...PAYLOAD.data.endpoints].reverse() } });
+	const harness = await loadExtension([], {});
+	useDirectModel(harness.ctx);
+	const command = harness.commands.get("reroute");
+	assert.ok(command);
+	await command.handler("", harness.ctx);
+	assert.deepEqual(harness.appended[0], {
+		customType: StickyEntryType,
+		data: {
+			generation: 1,
+			route: { slug: "modal/fast", model: MODEL, provider: "Modal" },
+		},
+	});
+});
+
+test("/unstick rotates only when no sort can be inferred", async () => {
+	stubFetch(PAYLOAD);
+	const harness = await loadExtension([], {
+		localPresets: { fast: { model: "deepseek/deepseek-v4.1-flash-1214" } },
+	});
+	const command = harness.commands.get("unstick");
+	assert.ok(command);
+	await command.handler("", harness.ctx);
+	assert.deepEqual(harness.appended, [{ customType: StickyEntryType, data: { generation: 1 } }]);
+	assert.ok(harness.notifications.some((entry) => /sticky key rotated to -u1/.test(entry.text)));
+});
+
+test("/unstick pins with an explicit balanced sort", async () => {
+	stubFetch(PAYLOAD);
+	const harness = await loadExtension([], {
+		localPresets: {
+			fast: { model: "deepseek/deepseek-v4.1-flash-1214", routing: { sort: "balanced" } },
+		},
+	});
+	const command = harness.commands.get("unstick");
+	assert.ok(command);
+	await command.handler("", harness.ctx);
+	assert.deepEqual(harness.appended[0], {
+		customType: StickyEntryType,
+		data: {
+			generation: 1,
+			route: { slug: "modal/fast", model: MODEL, provider: "Modal" },
 		},
 	});
 });
@@ -521,7 +684,7 @@ function pinBranch(): any[] {
 test("saving /openrouter settings reroutes an ineligible route pin", async () => {
 	stubFetch(PAYLOAD);
 	const branch = pinBranch();
-	const harness = await loadExtension(branch, { serviceTier: "auto" });
+	const harness = await loadExtension(branch, { serviceTier: "auto", routing: { sort: "throughput" } });
 	useDirectModel(harness.ctx);
 	harness.selections.push("Service tier: auto", "flex", "Done");
 	const command = harness.commands.get("openrouter");
@@ -534,6 +697,20 @@ test("saving /openrouter settings reroutes an ineligible route pin", async () =>
 		route: { slug: "fireworks/flex", model: MODEL, provider: "Fireworks" },
 	});
 	assert.ok(harness.notifications.some((entry) => /modal\/fast is not eligible/.test(entry.text)));
+});
+
+test("saving /openrouter settings clears an ineligible pin when no sort is inferred", async () => {
+	stubFetch(PAYLOAD);
+	const branch = pinBranch();
+	const harness = await loadExtension(branch, { serviceTier: "auto" });
+	useDirectModel(harness.ctx);
+	harness.selections.push("Service tier: auto", "flex", "Done");
+	const command = harness.commands.get("openrouter");
+	assert.ok(command);
+	await command.handler("", harness.ctx);
+	assert.deepEqual(harness.appended.filter((entry) => entry.customType === StickyEntryType), [
+		{ customType: StickyEntryType, data: { generation: 2 } },
+	]);
 });
 
 test("saving /openrouter settings keeps a still-eligible route pin", async () => {
@@ -557,7 +734,7 @@ test("turn_end auto-unsticks on a no-allowed-providers error and before_settle c
 		{ type: "message", id: "user-1", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
 		{ type: "message", id: "err-1", message: errorMessage },
 	];
-	const harness = await loadExtension(branch, { serviceTier: "flex" });
+	const harness = await loadExtension(branch, { serviceTier: "flex", routing: { sort: "balanced" } });
 	useDirectModel(harness.ctx);
 	const turnEnd = harness.handlers.get("turn_end")?.[0];
 	assert.ok(turnEnd);
@@ -579,6 +756,21 @@ test("turn_end auto-unsticks on a no-allowed-providers error and before_settle c
 		entries: [{ type: "context_edit", targetId: "err-1", replacement: null }],
 		continue: true,
 	});
+});
+
+test("turn_end auto-unstick rotates only when no sort can be inferred", async () => {
+	const errorMessage = { role: "assistant", content: [], stopReason: "error", errorMessage: NO_ALLOWED_ERROR };
+	const branch = [
+		...pinBranch(),
+		{ type: "message", id: "user-1", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+		{ type: "message", id: "err-1", message: errorMessage },
+	];
+	const harness = await loadExtension(branch, { serviceTier: "flex" });
+	useDirectModel(harness.ctx);
+	const turnEnd = harness.handlers.get("turn_end")?.[0];
+	assert.ok(turnEnd);
+	await turnEnd({ type: "turn_end", message: errorMessage, messageEntryId: "err-1", toolResults: [] }, harness.ctx);
+	assert.deepEqual(harness.appended, [{ customType: StickyEntryType, data: { generation: 2 } }]);
 });
 
 test("turn_end auto-unstick rotates only when autoReroute is off", async () => {

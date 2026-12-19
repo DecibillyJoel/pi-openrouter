@@ -8,9 +8,11 @@ import {
 	PROVIDER,
 	localPresetRouting,
 	localPresetTier,
+	normalizeSuffix,
 	routingFor,
 	serviceTierFor,
 	stripRoutingSuffixes,
+	suffixFor,
 	type LatencyPercentiles,
 	type RoutingConfig,
 	type ServiceTier,
@@ -137,13 +139,48 @@ export function parseEndpoints(payload: unknown): EndpointInfo[] {
 	return result;
 }
 
+function configuredSuffix(
+	config: { defaultSuffix?: string; modelSuffixes?: Record<string, string> },
+	canonical: string,
+): string {
+	const normalizedConfig = {
+		...(config as Record<string, unknown>),
+		defaultSuffix: config.defaultSuffix ?? "",
+		modelSuffixes: config.modelSuffixes ?? {},
+	};
+	return suffixFor(normalizedConfig as never, canonical);
+}
+
+function literalSuffix(id: string): string {
+	const match = id.replace(/^openrouter\//, "").match(/:(nitro|floor|exacto|free|online)$/i);
+	return match ? `:${match[1].toLowerCase()}` : "";
+}
+
+function sortFromSuffix(suffix: string | undefined): RoutingConfig["sort"] | undefined {
+	const normalized = suffix ? normalizeSuffix(suffix) : "";
+	if (normalized === ":nitro" || normalized === ":free") return "throughput";
+	if (normalized === ":floor") return "price";
+	return undefined;
+}
+
+function withSuffixSort(routing: RoutingConfig, suffix: string | undefined): RoutingConfig {
+	if (routing.sort !== undefined) return routing;
+	const sort = sortFromSuffix(suffix);
+	return sort ? { ...routing, sort } : routing;
+}
+
 /** Resolve the session model and its routing settings into a routing target. */
 export function resolveRouteTarget(
 	model: { provider?: string; id?: string; reasoning?: boolean } | undefined,
 	config: {
+		defaultSuffix?: string;
+		modelSuffixes?: Record<string, string>;
 		routing: RoutingConfig;
 		serviceTier: ServiceTier;
-		localPresets: Record<string, { model: string; serviceTier?: ServiceTier; routing?: Record<string, unknown> }>;
+		localPresets: Record<
+			string,
+			{ model: string; suffix?: string; serviceTier?: ServiceTier; routing?: Record<string, unknown> }
+		>;
 	},
 ): RouteTarget | undefined {
 	const id = model?.id;
@@ -154,7 +191,9 @@ export function resolveRouteTarget(
 	if (id.startsWith(LOCAL_PRESET_PREFIX)) {
 		const preset = config.localPresets[id.slice(LOCAL_PRESET_PREFIX.length)];
 		if (!preset) return undefined;
-		const routing = localPresetRouting(config as never, preset as never);
+		let suffix = preset.suffix ?? config.defaultSuffix ?? "";
+		if (!suffix && stripRoutingSuffixes(preset.model).endsWith(":free")) suffix = ":free";
+		const routing = withSuffixSort(localPresetRouting(config as never, preset as never), suffix);
 		return {
 			model: stripRoutingSuffixes(preset.model),
 			routing,
@@ -163,9 +202,12 @@ export function resolveRouteTarget(
 		};
 	}
 	const canonical = stripRoutingSuffixes(id.replace(/^openrouter\//, ""));
+	let suffix = configuredSuffix(config, canonical);
+	if (!suffix) suffix = literalSuffix(id);
+	if (!suffix && canonical.endsWith(":free")) suffix = ":free";
 	return {
 		model: canonical,
-		routing: routingFor(config as never, canonical),
+		routing: withSuffixSort(routingFor(config as never, canonical), suffix),
 		tier: serviceTierFor(config as never, canonical),
 		reasoning,
 	};
@@ -291,6 +333,61 @@ function preferredRank(endpoint: EndpointInfo, routing: RoutingConfig): number {
 		: 1;
 }
 
+const BALANCED_CACHE_WEIGHT = 0.9;
+const BALANCED_PROMPT_WEIGHT = 0.05;
+const BALANCED_COMPLETION_WEIGHT = 0.05;
+const BALANCED_LATENCY_WEIGHT = 0.000006;
+
+function median(values: readonly number[]): number | undefined {
+	const sorted = values.filter((value) => Number.isFinite(value)).sort((a, b) => a - b);
+	if (sorted.length === 0) return undefined;
+	const middle = Math.floor(sorted.length / 2);
+	return sorted.length % 2 === 1
+		? sorted[middle]
+		: (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+function balancedPrice(endpoint: EndpointInfo): number {
+	return (
+		BALANCED_CACHE_WEIGHT * endpoint.pricing.cacheRead +
+		BALANCED_PROMPT_WEIGHT * endpoint.pricing.prompt +
+		BALANCED_COMPLETION_WEIGHT * endpoint.pricing.completion
+	);
+}
+
+function balancedSpeedCost(endpoints: readonly EndpointInfo[]): number {
+	const medianPrice = median(endpoints.map(balancedPrice));
+	const medianThroughput = median(
+		endpoints
+			.map((endpoint) => endpoint.throughputP50)
+			.filter((value): value is number => value !== null && value > 0),
+	);
+	if (medianPrice === undefined || medianThroughput === undefined) return 0;
+	return medianPrice * medianThroughput;
+}
+
+function balancedScore(endpoint: EndpointInfo, speedCost: number): number {
+	if (
+		endpoint.latencyP50 === null ||
+		endpoint.throughputP50 === null ||
+		endpoint.throughputP50 <= 0
+	) {
+		return Number.POSITIVE_INFINITY;
+	}
+	return (
+		balancedPrice(endpoint) +
+		endpoint.latencyP50 * BALANCED_LATENCY_WEIGHT +
+		speedCost / endpoint.throughputP50
+	);
+}
+
+function compareScores(left: number, right: number): number {
+	if (left === right) return 0;
+	if (!Number.isFinite(left)) return 1;
+	if (!Number.isFinite(right)) return -1;
+	return left - right;
+}
+
 /** Sort endpoints by order, performance preferences, and the configured sort field. */
 export function sortEndpoints(
 	endpoints: readonly EndpointInfo[],
@@ -300,6 +397,7 @@ export function sortEndpoints(
 		? { sort: sortOrRouting }
 		: sortOrRouting;
 	const sort = routing.sort;
+	const speedCost = sort === "balanced" ? balancedSpeedCost(endpoints) : 0;
 	const compare = (a: EndpointInfo, b: EndpointInfo): number => {
 		if (sort === "latency") {
 			if (a.latencyP50 === null && b.latencyP50 === null) return a.tag.localeCompare(b.tag);
@@ -315,6 +413,10 @@ export function sortEndpoints(
 			if (a.throughputP50 === null) return 1;
 			if (b.throughputP50 === null) return -1;
 			return b.throughputP50 - a.throughputP50 || a.tag.localeCompare(b.tag);
+		}
+		if (sort === "balanced") {
+			const result = compareScores(balancedScore(a, speedCost), balancedScore(b, speedCost));
+			return result !== 0 ? result : a.tag.localeCompare(b.tag);
 		}
 		return 0;
 	};
@@ -347,10 +449,14 @@ export function describeEndpoint(endpoint: EndpointInfo): string {
 export function rerouteOptions(
 	endpoints: readonly EndpointInfo[],
 	target: RouteTarget,
-	options?: { promptTokens?: number; limit?: number },
+	options?: { promptTokens?: number; limit?: number; balancedFallback?: boolean },
 ): RerouteOption[] {
 	const limit = options?.limit ?? 10;
-	const eligible = sortEndpoints(eligibleEndpoints(endpoints, target, options), target.routing);
+	const routing =
+		target.routing.sort === undefined && options?.balancedFallback
+			? { ...target.routing, sort: "balanced" as const }
+			: target.routing;
+	const eligible = sortEndpoints(eligibleEndpoints(endpoints, target, options), routing);
 	return eligible.slice(0, limit).map((endpoint) => ({
 		value: endpoint.tag,
 		label: `${endpoint.providerName} · ${endpoint.tag}`,

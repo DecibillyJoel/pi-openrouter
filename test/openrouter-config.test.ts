@@ -57,6 +57,26 @@ test("normalizeConfig keeps valid values and drops invalid values", () => {
 	assert.deepEqual(normalizeConfig(null), DEFAULT_CONFIG);
 });
 
+test("balanced sort is stored in config and omitted from request routing", () => {
+	assert.deepEqual(normalizeRouting({ sort: "balanced" }), { sort: "balanced" });
+	const config = normalizeConfig({ routing: { sort: "balanced" } });
+	assert.equal(config.routing.sort, "balanced");
+	assert.equal(routingFor(config, "vendor/model").sort, "balanced");
+	const source = {
+		id: "vendor/model",
+		name: "Model",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+	};
+	const applied = applyModelSettings(source as never, config, new Set(["vendor/model"])) as Record<string, any>;
+	assert.equal(applied.compat?.openRouterRouting, undefined);
+	const presetConfig = normalizeConfig({
+		localPresets: { fast: { model: "vendor/model", routing: { sort: "balanced" } } },
+	});
+	const preset = localPresetVirtualModels([source as never], presetConfig).find((entry) => entry.id === "@pi-preset/fast")!;
+	assert.equal((preset.target as Record<string, any>).compat?.openRouterRouting, undefined);
+});
+
 test("normalizeSuffix adds one colon and rejects unknown values", () => {
 	assert.equal(normalizeSuffix("nitro"), ":nitro");
 	assert.equal(normalizeSuffix(" :floor "), ":floor");

@@ -94,7 +94,7 @@ export const ROUTING_FIELDS = [
 export type RoutingField = (typeof ROUTING_FIELDS)[number];
 
 export const DATA_COLLECTION_VALUES = ["allow", "deny"] as const;
-export const SORT_VALUES = ["price", "throughput", "latency"] as const;
+export const SORT_VALUES = ["price", "throughput", "latency", "balanced"] as const;
 export const MAX_PRICE_KEYS = ["prompt", "completion", "image", "audio", "request"] as const;
 export const PERCENTILE_KEYS = ["p50", "p75", "p90", "p99"] as const;
 
@@ -119,7 +119,7 @@ export interface RoutingConfig {
 	zdr?: boolean;
 	enforce_distillable_text?: boolean;
 	data_collection?: "allow" | "deny";
-	sort?: "price" | "throughput" | "latency";
+	sort?: (typeof SORT_VALUES)[number];
 	order?: string[];
 	only?: string[];
 	ignore?: string[];
@@ -526,6 +526,13 @@ function openAiBaseUrl(baseUrl: string): string {
 	return trimmed.endsWith("/api") ? `${trimmed}/v1` : baseUrl;
 }
 
+/** Remove the extension-only balanced sort option before sending routing to OpenRouter. */
+function wireRouting(routing: RoutingConfig): Record<string, unknown> {
+	const result: Record<string, unknown> = { ...routing };
+	if (result.sort === "balanced") delete result.sort;
+	return result;
+}
+
 /** Return a copy of one model with the configured suffix, pin, and tier. */
 export function applyModelSettings<T extends ProviderModelConfig>(model: T, config: OpenRouterConfig, catalogIds?: ReadonlySet<string>, options?: { keepId?: boolean }): T {
 	const source = model as unknown as { id: string; api?: string; baseUrl?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } };
@@ -533,7 +540,7 @@ export function applyModelSettings<T extends ProviderModelConfig>(model: T, conf
 	const id = options?.keepId ? source.id : stripped;
 	const next: { id: string; api?: string; baseUrl?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id };
 	const compat: { openRouterRouting?: unknown; [key: string]: unknown } = { ...(source.compat ?? {}) };
-	const routing = routingFor(config, stripped);
+	const routing = wireRouting(routingFor(config, stripped));
 	const hasRouting = Object.keys(routing).length > 0;
 	if (hasRouting) compat.openRouterRouting = routing;
 	else delete compat.openRouterRouting;
@@ -732,7 +739,7 @@ function localPresetModel(
 		else compat.supportsStrictMode = baseStrict.value;
 	}
 	delete compat[STRICT_BASE_KEY];
-	const routing = localPresetRouting(config, preset);
+	const routing = wireRouting(localPresetRouting(config, preset));
 	const hasRouting = Object.keys(routing).length > 0;
 	if (hasRouting) compat.openRouterRouting = routing;
 	const tier = localPresetTier(config, preset);

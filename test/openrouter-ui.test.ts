@@ -76,6 +76,14 @@ test("editRouting sets an enum field from a select list", async () => {
 	assert.deepEqual(offered[1], ["allow", "deny", "Unset"]);
 });
 
+test("editRouting offers and sets the balanced sort", async () => {
+	const offered: string[][] = [];
+	const ctx = makeUiCtx(["sort: (unset)", "balanced", "Back"], [], [], offered);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { sort: "balanced" });
+	assert.deepEqual(offered[1], ["price", "throughput", "latency", "balanced", "Unset"]);
+});
+
 test("editRouting keeps a boolean field when the select list is cancelled", async () => {
 	const ctx = makeUiCtx(["allow_fallbacks: true", undefined, "Back"], []);
 	const result = await editRouting(ctx as any, "Routing", { allow_fallbacks: true }, false);
