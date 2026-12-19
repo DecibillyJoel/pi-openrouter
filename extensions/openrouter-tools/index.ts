@@ -29,8 +29,23 @@ import {
 } from "./config.js";
 import { requestJson } from "./http.js";
 import { bindVirtualPresets, syncVirtualPresets } from "./presets.js";
-import { StickyEntryType, applyStickyHeader, readStickyState, routeSlugForPayload, stickyKey } from "./unstick.js";
-import { parseEndpoints, rerouteOptions, resolveRouteTarget, type EndpointInfo, type RouteTarget } from "./reroute.js";
+import {
+	StickyEntryType,
+	applyStickyHeader,
+	isNoAllowedProvidersError,
+	readStickyState,
+	routeSlugForPayload,
+	stickyKey,
+} from "./unstick.js";
+import {
+	eligibleEndpoints,
+	parseEndpoints,
+	rerouteOptions,
+	resolveRouteTarget,
+	slugMatches,
+	type EndpointInfo,
+	type RouteTarget,
+} from "./reroute.js";
 import {
 	editLocalPresets,
 	editRouting,
@@ -106,7 +121,71 @@ async function autoReroute(pi: ExtensionAPI, ctx: RerouteContext, config: OpenRo
 	}
 }
 
+const MAX_AUTO_UNSTICK_ATTEMPTS = 3;
+
+function nextStickyGeneration(ctx: RerouteContext): number {
+	return readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation + 1;
+}
+
+/** Rotate the sticky key, and reroute automatically when autoReroute is enabled. */
+async function unstickSession(pi: ExtensionAPI, ctx: RerouteContext, config: OpenRouterConfig): Promise<void> {
+	const generation = nextStickyGeneration(ctx);
+	if (config.autoReroute) {
+		try {
+			const result = await rerouteAndAppend(pi, ctx, config, generation);
+			if (result === "applied") return;
+			if (result === "no-eligible") {
+				ctx.ui.notify(
+					"OpenRouter auto reroute found no eligible provider. Rotating the sticky key only.",
+					"warning",
+				);
+			}
+		} catch (error) {
+			ctx.ui.notify(
+				`OpenRouter reroute failed: ${error instanceof Error ? error.message : String(error)}. Rotated the sticky key only.`,
+				"warning",
+			);
+		}
+	}
+	pi.appendEntry(StickyEntryType, { generation });
+	ctx.ui.notify(
+		`OpenRouter sticky key rotated to -u${generation}. The next request picks a fresh provider.`,
+		"info",
+	);
+}
+
+/** Recheck the active route pin against the saved settings and rotate it when it is invalid. */
+async function validateActiveRoute(pi: ExtensionAPI, ctx: RerouteContext, config: OpenRouterConfig): Promise<void> {
+	const target = resolveRouteTarget(ctx.model, config);
+	if (!target) return;
+	const state = readStickyState(ctx.sessionManager?.getBranch?.() ?? []);
+	if (!state.route) return;
+	const slug = routeSlugForPayload(state.route, target.model);
+	if (!slug) return;
+	let endpoints: EndpointInfo[];
+	try {
+		endpoints = await fetchModelEndpoints(ctx, target.model);
+	} catch (error) {
+		ctx.ui.notify(
+			`OpenRouter could not validate the current provider pin: ${error instanceof Error ? error.message : String(error)}`,
+			"warning",
+		);
+		return;
+	}
+	const usage = typeof ctx.getContextUsage === "function" ? ctx.getContextUsage() : undefined;
+	const promptTokens = typeof usage?.tokens === "number" && usage.tokens > 0 ? usage.tokens : undefined;
+	const stillEligible = eligibleEndpoints(endpoints, target, { promptTokens }).some((endpoint) =>
+		slugMatches(slug, endpoint.tag),
+	);
+	if (stillEligible) return;
+	ctx.ui.notify(`OpenRouter route pin ${slug} is not eligible for the saved settings.`, "warning");
+	await unstickSession(pi, ctx, config);
+}
+
 export default function (pi: ExtensionAPI) {
+	const handledErrorEntries = new Set<string>();
+	let autoUnstickAttempts = 0;
+
 	pi.registerTool({
 		name: "openrouter_request",
 		label: "OpenRouter Request",
@@ -176,6 +255,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		handledErrorEntries.clear();
+		autoUnstickAttempts = 0;
 		try {
 			const config = await loadConfig();
 			const provider = ctx.model?.provider;
@@ -236,6 +317,53 @@ export default function (pi: ExtensionAPI) {
 		applyStickyHeader(event.headers, stickyKey(sessionId, generation), true);
 	});
 
+	pi.on("before_agent_start", () => {
+		autoUnstickAttempts = 0;
+	});
+
+	pi.on("turn_end", async (event, ctx) => {
+		const message = event.message;
+		if (message.role !== "assistant") return;
+		if (message.stopReason !== "error") {
+			autoUnstickAttempts = 0;
+			return;
+		}
+		if (!isNoAllowedProvidersError(message.errorMessage)) return;
+		const provider = ctx.model?.provider;
+		if (provider !== PROVIDER && provider !== LOCAL_PRESET_PROVIDER) return;
+		if (!event.messageEntryId || handledErrorEntries.has(event.messageEntryId)) return;
+		if (autoUnstickAttempts >= MAX_AUTO_UNSTICK_ATTEMPTS) return;
+		autoUnstickAttempts++;
+		handledErrorEntries.add(event.messageEntryId);
+		try {
+			const config = await loadConfig();
+			ctx.ui.notify("OpenRouter no allowed providers: running automatic /unstick.", "warning");
+			await unstickSession(pi, ctx, config);
+		} catch (error) {
+			ctx.ui.notify(
+				`OpenRouter automatic /unstick failed: ${error instanceof Error ? error.message : String(error)}`,
+				"warning",
+			);
+		}
+	});
+
+	pi.on("agent_before_settle", async (event, ctx) => {
+		if (event.outcome !== "error") return;
+		const branch = ctx.sessionManager?.getBranch?.() ?? [];
+		for (let index = branch.length - 1; index >= 0; index--) {
+			const entry = branch[index];
+			if (entry.type !== "message") continue;
+			const message = entry.message;
+			if (message.role !== "assistant") return;
+			if (message.stopReason !== "error" || !isNoAllowedProvidersError(message.errorMessage)) return;
+			if (!handledErrorEntries.has(entry.id)) return;
+			return {
+				entries: [...event.entries, { type: "context_edit", targetId: entry.id, replacement: null }],
+				continue: true,
+			};
+		}
+	});
+
 	pi.on("model_select", async (event, ctx) => {
 		try {
 			const state = readStickyState(ctx.sessionManager?.getBranch?.() ?? []);
@@ -252,30 +380,21 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("unstick", {
 		description: "Rotate the OpenRouter sticky routing key for this session, and reroute automatically when autoReroute is enabled",
 		handler: async (_args, ctx) => {
-			const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation + 1;
 			try {
 				const config = await loadConfig();
-				if (config.autoReroute) {
-					const result = await rerouteAndAppend(pi, ctx, config, generation);
-					if (result === "applied") return;
-					if (result === "no-eligible") {
-						ctx.ui.notify(
-							"OpenRouter auto reroute found no eligible provider. Rotating the sticky key only.",
-							"warning",
-						);
-					}
-				}
+				await unstickSession(pi, ctx, config);
 			} catch (error) {
 				ctx.ui.notify(
 					`OpenRouter reroute failed: ${error instanceof Error ? error.message : String(error)}. Rotated the sticky key only.`,
 					"warning",
 				);
+				const generation = nextStickyGeneration(ctx);
+				pi.appendEntry(StickyEntryType, { generation });
+				ctx.ui.notify(
+					`OpenRouter sticky key rotated to -u${generation}. The next request picks a fresh provider.`,
+					"info",
+				);
 			}
-			pi.appendEntry(StickyEntryType, { generation });
-			ctx.ui.notify(
-				`OpenRouter sticky key rotated to -u${generation}. The next request picks a fresh provider.`,
-				"info",
-			);
 		},
 	});
 
@@ -328,7 +447,7 @@ export default function (pi: ExtensionAPI) {
 		description: "Configure OpenRouter suffixes, service tiers, provider routing, strict tools, and local presets",
 		handler: async (_args, ctx) => {
 			try {
-				await runOpenRouterCommand(ctx);
+				await runOpenRouterCommand(pi, ctx);
 			} catch (error) {
 				ctx.ui.notify(
 					`OpenRouter routing error: ${error instanceof Error ? error.message : String(error)}`,
@@ -397,12 +516,18 @@ async function refreshModels(ctx: ExtensionCommandContext): Promise<void> {
 	ctx.ui.notify("OpenRouter models refreshed.", "info");
 }
 
-async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void> {
+async function runOpenRouterCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
 	if (!ctx.hasUI) {
 		ctx.ui.notify(summaryText(await loadConfig()));
 		return;
 	}
 	let config = await loadConfig();
+	const commit = async (): Promise<void> => {
+		await saveConfig(config);
+		await refreshModels(ctx);
+		syncVirtualPresets(config, visibleChatModels());
+		await validateActiveRoute(pi, ctx, config);
+	};
 	while (true) {
 		config = normalizeConfig(config);
 		const rows: ListRow[] = [
@@ -432,36 +557,28 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			const picked = await searchableList(ctx, "Default suffix", suffixRows());
 			if (picked === undefined) continue;
 			config = { ...config, defaultSuffix: normalizeSuffix(picked) };
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 		if (choice === "service-tier") {
 			const picked = await searchableList(ctx, "Service tier", valueRows([...SERVICE_TIERS]));
 			if (picked === undefined) continue;
 			config = { ...config, serviceTier: picked as ServiceTier };
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 		if (choice === "routing") {
 			const next = await editRouting(ctx, "Routing", config.routing, false);
 			if (next === undefined) continue;
 			config = { ...config, routing: normalizeRouting(next) };
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 		if (choice === "model-suffixes") {
 			const next = await editStringMap(ctx, "Per-model suffixes", config.modelSuffixes, () => suffixRows());
 			if (JSON.stringify(next) === JSON.stringify(config.modelSuffixes)) continue;
 			config = { ...config, modelSuffixes: next };
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 		if (choice === "model-tiers") {
@@ -470,18 +587,14 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			);
 			if (JSON.stringify(next) === JSON.stringify(config.modelServiceTiers)) continue;
 			config = { ...config, modelServiceTiers: next as Record<string, ServiceTier> };
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 		if (choice === "model-routing") {
 			const next = await editRoutingMap(ctx, "Per-model routing", config.modelRouting);
 			if (JSON.stringify(next) === JSON.stringify(config.modelRouting)) continue;
 			config = { ...config, modelRouting: next };
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 		if (choice === "strict-tools") {
@@ -491,9 +604,7 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			if (picked === "") delete next.strictTools;
 			else next.strictTools = picked === "true";
 			config = next;
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 		if (choice === "model-strict-tools") {
@@ -502,9 +613,7 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			);
 			if (JSON.stringify(edited) === JSON.stringify(booleanMapToText(config.modelStrictTools))) continue;
 			config = { ...config, modelStrictTools: textMapToBoolean(edited) };
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 		if (choice === "auto-reroute") {
@@ -516,9 +625,7 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			const next = await editLocalPresets(ctx, "Local presets", config.localPresets);
 			if (JSON.stringify(next) === JSON.stringify(config.localPresets)) continue;
 			config = { ...config, localPresets: normalizeLocalPresets(next) };
-			await saveConfig(config);
-			await refreshModels(ctx);
-			syncVirtualPresets(config, visibleChatModels());
+			await commit();
 			continue;
 		}
 	}

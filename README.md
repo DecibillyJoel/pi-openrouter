@@ -162,6 +162,10 @@ Filters:
 
 `autoReroute` defaults to `true`. When it is on, the extension runs the same procedure and pins the top endpoint on session load or reload, and on `/unstick`. A reload with `autoReroute` on replaces an earlier manual pin. When `/unstick` runs with `autoReroute` off, it rotates the key and clears the provider pin. An endpoint fetch failure keeps the current routing and shows a warning.
 
+After `/openrouter` saves settings, the extension checks the active route pin against the saved routing and service tier. If the pinned endpoint is no longer eligible, the extension runs `/unstick` automatically. A fetch failure keeps the pin and shows a warning.
+
+When a request fails with OpenRouter's `No allowed providers are available for the selected model` error, the extension runs `/unstick` automatically and retries the request. The extension limits automatic unsticks to three per turn.
+
 The sticky entry data holds the pin: `{ "generation": n, "route": { "slug": "<endpoint tag>", "model": "<canonical model>", "provider": "<name>" } }`. An entry without `route` clears the pin.
 
 ## Local presets

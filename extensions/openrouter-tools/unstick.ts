@@ -90,3 +90,10 @@ export function routeSlugForPayload(route: StickyRoute | undefined, payloadModel
 	if (!routeModel.endsWith(":free") && payload === `${routeModel}:free`) return route.slug;
 	return undefined;
 }
+
+const NO_ALLOWED_PROVIDERS_PATTERN = /(?:No allowed providers are available|provider\.only preference permits only)/i;
+
+/** True when an assistant error is OpenRouter's no-allowed-providers rejection. */
+export function isNoAllowedProvidersError(message: unknown): boolean {
+	return typeof message === "string" && NO_ALLOWED_PROVIDERS_PATTERN.test(message);
+}

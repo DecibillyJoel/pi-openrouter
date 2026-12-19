@@ -484,3 +484,147 @@ test("session_start runs auto reroute when enabled and skips it when disabled", 
 		},
 	});
 });
+
+const MODEL = "deepseek/deepseek-v4.1-flash-1214";
+const NO_ALLOWED_ERROR =
+	'[not-enough-retry] provider returned error: 404: {"message":"No allowed providers are available for the selected model. Providers serving deepseek/deepseek-v4.1-flash-20261214: modal, but your request\'s provider.only preference permits only: crusoe/fp8.","code":404}';
+
+function useDirectModel(ctx: any): void {
+	ctx.model = { provider: "openrouter", id: MODEL };
+}
+
+function pinBranch(): any[] {
+	return [
+		{
+			type: "custom",
+			id: "sticky-1",
+			customType: StickyEntryType,
+			data: { generation: 1, route: { slug: "modal/fast", model: MODEL, provider: "Modal" } },
+		},
+	];
+}
+
+test("saving /openrouter settings reroutes an ineligible route pin", async () => {
+	stubFetch(PAYLOAD);
+	const branch = pinBranch();
+	const harness = await loadExtension(branch, { serviceTier: "auto" });
+	useDirectModel(harness.ctx);
+	harness.selections.push("Service tier: auto", "flex", "Done");
+	const command = harness.commands.get("openrouter");
+	assert.ok(command);
+	await command.handler("", harness.ctx);
+	const sticky = harness.appended.filter((entry) => entry.customType === StickyEntryType);
+	assert.equal(sticky.length, 1);
+	assert.deepEqual(sticky[0].data, {
+		generation: 2,
+		route: { slug: "fireworks/flex", model: MODEL, provider: "Fireworks" },
+	});
+	assert.ok(harness.notifications.some((entry) => /modal\/fast is not eligible/.test(entry.text)));
+});
+
+test("saving /openrouter settings keeps a still-eligible route pin", async () => {
+	stubFetch(PAYLOAD);
+	const branch = pinBranch();
+	const harness = await loadExtension(branch, { serviceTier: "auto" });
+	useDirectModel(harness.ctx);
+	harness.selections.push("Service tier: auto", "ultrafast", "Done");
+	const command = harness.commands.get("openrouter");
+	assert.ok(command);
+	await command.handler("", harness.ctx);
+	assert.equal(harness.appended.filter((entry) => entry.customType === StickyEntryType).length, 0);
+	assert.equal(harness.notifications.some((entry) => /not eligible/.test(entry.text)), false);
+});
+
+test("turn_end auto-unsticks on a no-allowed-providers error and before_settle continues", async () => {
+	stubFetch(PAYLOAD);
+	const errorMessage = { role: "assistant", content: [], stopReason: "error", errorMessage: NO_ALLOWED_ERROR };
+	const branch = [
+		...pinBranch(),
+		{ type: "message", id: "user-1", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+		{ type: "message", id: "err-1", message: errorMessage },
+	];
+	const harness = await loadExtension(branch, { serviceTier: "flex" });
+	useDirectModel(harness.ctx);
+	const turnEnd = harness.handlers.get("turn_end")?.[0];
+	assert.ok(turnEnd);
+	await turnEnd({ type: "turn_end", message: errorMessage, messageEntryId: "err-1", toolResults: [] }, harness.ctx);
+	const sticky = harness.appended.filter((entry) => entry.customType === StickyEntryType);
+	assert.equal(sticky.length, 1);
+	assert.deepEqual(sticky[0].data, {
+		generation: 2,
+		route: { slug: "fireworks/flex", model: MODEL, provider: "Fireworks" },
+	});
+	assert.ok(harness.notifications.some((entry) => /automatic \/unstick/.test(entry.text)));
+	const beforeSettle = harness.handlers.get("agent_before_settle")?.[0];
+	assert.ok(beforeSettle);
+	const result = await beforeSettle(
+		{ type: "agent_before_settle", outcome: "error", entries: [], continue: false },
+		harness.ctx,
+	);
+	assert.deepEqual(result, {
+		entries: [{ type: "context_edit", targetId: "err-1", replacement: null }],
+		continue: true,
+	});
+});
+
+test("turn_end auto-unstick rotates only when autoReroute is off", async () => {
+	const errorMessage = { role: "assistant", content: [], stopReason: "error", errorMessage: NO_ALLOWED_ERROR };
+	const branch = [
+		...pinBranch(),
+		{ type: "message", id: "user-1", message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+		{ type: "message", id: "err-1", message: errorMessage },
+	];
+	const harness = await loadExtension(branch, { autoReroute: false });
+	useDirectModel(harness.ctx);
+	const turnEnd = harness.handlers.get("turn_end")?.[0];
+	assert.ok(turnEnd);
+	await turnEnd({ type: "turn_end", message: errorMessage, messageEntryId: "err-1", toolResults: [] }, harness.ctx);
+	assert.deepEqual(harness.appended, [{ customType: StickyEntryType, data: { generation: 2 } }]);
+	assert.ok(harness.notifications.some((entry) => /sticky key rotated to -u2/.test(entry.text)));
+});
+
+test("turn_end ignores other provider errors", async () => {
+	const errorMessage = {
+		role: "assistant",
+		content: [],
+		stopReason: "error",
+		errorMessage: "404: model not found",
+	};
+	const branch = [
+		...pinBranch(),
+		{ type: "message", id: "err-1", message: errorMessage },
+	];
+	const harness = await loadExtension(branch, { autoReroute: false });
+	useDirectModel(harness.ctx);
+	const turnEnd = harness.handlers.get("turn_end")?.[0];
+	assert.ok(turnEnd);
+	await turnEnd({ type: "turn_end", message: errorMessage, messageEntryId: "err-1", toolResults: [] }, harness.ctx);
+	assert.equal(harness.appended.length, 0);
+	const beforeSettle = harness.handlers.get("agent_before_settle")?.[0];
+	assert.ok(beforeSettle);
+	const result = await beforeSettle(
+		{ type: "agent_before_settle", outcome: "error", entries: [], continue: false },
+		harness.ctx,
+	);
+	assert.equal(result, undefined);
+});
+
+test("turn_end limits automatic unsticks to three per turn", async () => {
+	const branch = pinBranch();
+	const harness = await loadExtension(branch, { autoReroute: false });
+	useDirectModel(harness.ctx);
+	const turnEnd = harness.handlers.get("turn_end")?.[0];
+	assert.ok(turnEnd);
+	for (let attempt = 1; attempt <= 4; attempt++) {
+		const errorMessage = {
+			role: "assistant",
+			content: [],
+			stopReason: "error",
+			errorMessage: NO_ALLOWED_ERROR,
+		};
+		const id = `err-${attempt}`;
+		branch.push({ type: "message", id, message: errorMessage });
+		await turnEnd({ type: "turn_end", message: errorMessage, messageEntryId: id, toolResults: [] }, harness.ctx);
+	}
+	assert.equal(harness.appended.filter((entry) => entry.customType === StickyEntryType).length, 3);
+});
