@@ -1,0 +1,394 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier.startsWith(".") && specifier.endsWith(".js")) {
+			try {
+				return nextResolve(specifier, context);
+			} catch {
+				return nextResolve(`${specifier.slice(0, -3)}.ts`, context);
+			}
+		}
+		return nextResolve(specifier, context);
+	},
+});
+
+const dir = mkdtempSync(join(tmpdir(), "pi-openrouter-reroute-"));
+process.env.PI_CODING_AGENT_DIR = dir;
+
+function writeSettings(openrouter: unknown): void {
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ openrouter }));
+}
+
+writeSettings({
+	localPresets: {
+		fast: {
+			model: "deepseek/deepseek-v4.1-flash-1214",
+			suffix: ":nitro",
+			serviceTier: "ultrafast",
+			routing: { allow_fallbacks: true, sort: "throughput", max_price: { prompt: 0.3, completion: 1.5 } },
+		},
+	},
+});
+
+const originalFetch = globalThis.fetch;
+after(() => {
+	globalThis.fetch = originalFetch;
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const { parseEndpoints, resolveRouteTarget, eligibleEndpoints, sortEndpoints, rerouteOptions, tierAllows, describeEndpoint, formatPrice } = await import(
+	"../extensions/openrouter-tools/reroute.ts"
+);
+const { loadConfigSync } = await import("../extensions/openrouter-tools/config.ts");
+const { StickyEntryType, readStickyState, routeOrderForPayload } = await import(
+	"../extensions/openrouter-tools/unstick.ts"
+);
+
+function endpoint(overrides: Record<string, unknown> = {}) {
+	return {
+		provider_name: "Modal",
+		tag: "modal/fast",
+		service_tier: "priority",
+		status: 0,
+		uptime_last_30m: 100,
+		latency_last_30m: { p50: 433, p90: 1077 },
+		throughput_last_30m: { p50: 357 },
+		context_length: 1048576,
+		max_completion_tokens: 943718,
+		quantization: "unknown",
+		supported_parameters: ["tools", "reasoning_effort", "max_tokens"],
+		pricing: { prompt: "0.00000025", completion: "0.000001", input_cache_read: "0.000000005", request: "0" },
+		...overrides,
+	};
+}
+
+const PAYLOAD = {
+	data: {
+		id: "deepseek/deepseek-v4.1-flash-1214",
+		endpoints: [
+			endpoint(),
+			endpoint({
+				provider_name: "Fireworks",
+				tag: "fireworks/ultrafast",
+				service_tier: "ultrafast",
+				latency_last_30m: { p50: 337 },
+				throughput_last_30m: { p50: 624 },
+				pricing: { prompt: "0.000000375", completion: "0.0000015", input_cache_read: "0.0000000075", request: "0" },
+			}),
+			endpoint({
+				provider_name: "Relace",
+				tag: "relace/prime",
+				service_tier: "priority",
+				status: -2,
+				uptime_last_30m: 86.7,
+				latency_last_30m: { p50: 393 },
+				throughput_last_30m: { p50: 158 },
+				pricing: { prompt: "0.00000002", completion: "0.0000001", input_cache_read: "0.000000014", request: "0" },
+			}),
+			endpoint({
+				provider_name: "DigitalOcean",
+				tag: "digitalocean",
+				service_tier: null,
+				latency_last_30m: { p50: 519 },
+				throughput_last_30m: { p50: 331 },
+				context_length: 1048576,
+				pricing: { prompt: "0.0000003", completion: "0.0000012", input_cache_read: "0.000000006", request: "0" },
+			}),
+			endpoint({
+				provider_name: "Fireworks",
+				tag: "fireworks/flex",
+				service_tier: "flex",
+				pricing: { prompt: "0.000000075", completion: "0.0000006", input_cache_read: "0", request: "0" },
+			}),
+			endpoint({
+				provider_name: "Slow",
+				tag: "slow/endpoint",
+				service_tier: null,
+				latency_last_30m: null,
+				throughput_last_30m: null,
+				uptime_last_30m: null,
+				context_length: 100000,
+				quantization: "fp4",
+				supported_parameters: ["max_tokens"],
+				pricing: { prompt: "0.0000001", completion: "0.0000002", input_cache_read: "0", request: "0" },
+			}),
+		],
+	},
+};
+
+test("parseEndpoints converts prices to per-million and reads p50 metrics", () => {
+	const endpoints = parseEndpoints(PAYLOAD);
+	assert.equal(endpoints.length, 6);
+	const modal = endpoints.find((item: any) => item.tag === "modal/fast");
+	assert.ok(modal);
+	assert.deepEqual(modal.pricing, { prompt: 0.25, completion: 1, cacheRead: 0.005, request: 0 });
+	assert.equal(modal.latencyP50, 433);
+	assert.equal(modal.throughputP50, 357);
+	assert.equal(modal.uptimeLast30m, 100);
+	assert.equal(modal.serviceTier, "priority");
+	assert.equal(modal.status, 0);
+	const slow = endpoints.find((item: any) => item.tag === "slow/endpoint");
+	assert.equal(slow.latencyP50, null);
+	assert.equal(slow.throughputP50, null);
+});
+
+test("resolveRouteTarget reads the local preset model, routing and tier", () => {
+	const config = loadConfigSync();
+	const target = resolveRouteTarget({ provider: "openrouter-presets", id: "@pi-preset/fast" }, config);
+	assert.ok(target);
+	assert.equal(target.model, "deepseek/deepseek-v4.1-flash-1214");
+	assert.equal(target.tier, "ultrafast");
+	assert.deepEqual(target.routing, {
+		allow_fallbacks: true,
+		sort: "throughput",
+		max_price: { prompt: 0.3, completion: 1.5 },
+	});
+	assert.equal(resolveRouteTarget({ provider: "openrouter-presets", id: "@pi-preset/missing" }, config), undefined);
+	assert.equal(resolveRouteTarget({ provider: "openrouter", id: "@preset/remote" }, config), undefined);
+	const regular = resolveRouteTarget({ provider: "openrouter", id: "vendor/model:nitro" }, config);
+	assert.equal(regular?.model, "vendor/model");
+});
+
+test("tierAllows follows the OpenRouter tier pools", () => {
+	const ultra = { serviceTier: "ultrafast" };
+	for (const tier of ["ultrafast", "priority", "default", "flex"] as const) {
+		const ep = parseEndpoints({ data: { endpoints: [endpoint({ service_tier: tier === "default" ? null : tier })] } })[0];
+		assert.equal(tierAllows("ultrafast", ep), tier !== "flex", `ultrafast + ${tier}`);
+		assert.equal(tierAllows("priority", ep), tier === "default" || tier === "priority", `priority + ${tier}`);
+		assert.equal(tierAllows("auto", ep), tier === "default" || tier === "priority", `auto + ${tier}`);
+		assert.equal(tierAllows("default", ep), tier === "default", `default + ${tier}`);
+		assert.equal(tierAllows("flex", ep), tier === "flex", `flex + ${tier}`);
+	}
+	void ultra;
+});
+
+test("eligibleEndpoints applies max_price, tier, status, context and routing fields", () => {
+	const config = loadConfigSync();
+	const target = resolveRouteTarget({ provider: "openrouter-presets", id: "@pi-preset/fast" }, config)!;
+	const endpoints = parseEndpoints(PAYLOAD);
+	const eligible = eligibleEndpoints(endpoints, target, { promptTokens: 300000 });
+	const tags = eligible.map((item: any) => item.tag).sort();
+	assert.deepEqual(tags, ["digitalocean", "modal/fast"]);
+	assert.equal(eligible.some((item: any) => item.tag === "relace/prime"), false, "degraded status is excluded");
+	assert.equal(eligible.some((item: any) => item.tag === "fireworks/ultrafast"), false, "price cap excludes ultrafast");
+	assert.equal(eligible.some((item: any) => item.tag === "fireworks/flex"), false, "tier excludes flex");
+	assert.equal(eligible.some((item: any) => item.tag === "slow/endpoint"), false, "small context is excluded");
+
+	const only = eligibleEndpoints(endpoints, { ...target, routing: { ...target.routing, only: ["modal"] } });
+	assert.deepEqual(only.map((item: any) => item.tag), ["modal/fast"]);
+	const ignored = eligibleEndpoints(endpoints, { ...target, routing: { ...target.routing, ignore: ["modal"] } });
+	assert.equal(ignored.some((item: any) => item.tag === "modal/fast"), false);
+	const quantized = eligibleEndpoints(endpoints, { ...target, routing: { ...target.routing, quantizations: ["fp4"] } }, { promptTokens: 0 });
+	assert.deepEqual(quantized.map((item: any) => item.tag), ["slow/endpoint"]);
+	const strict = eligibleEndpoints(endpoints, { ...target, routing: { ...target.routing, require_parameters: true } });
+	assert.equal(strict.some((item: any) => item.tag === "slow/endpoint"), false);
+});
+
+test("sortEndpoints orders by throughput, latency and price", () => {
+	const endpoints = parseEndpoints(PAYLOAD).filter((item: any) => item.status >= 0);
+	const byThroughput = sortEndpoints(endpoints, "throughput").map((item: any) => item.tag);
+	assert.equal(byThroughput[0], "fireworks/ultrafast");
+	assert.equal(byThroughput.at(-1), "slow/endpoint");
+	const byLatency = sortEndpoints(endpoints, "latency").map((item: any) => item.tag);
+	assert.equal(byLatency[0], "fireworks/ultrafast");
+	assert.equal(byLatency.at(-1), "slow/endpoint");
+	const byPrice = sortEndpoints(endpoints, "price").map((item: any) => item.tag);
+	assert.equal(byPrice[0], "fireworks/flex");
+	assert.equal(byPrice.at(-1), "fireworks/ultrafast");
+});
+
+test("rerouteOptions returns at most 10 rows with metrics in the detail", () => {
+	const config = loadConfigSync();
+	const target = resolveRouteTarget({ provider: "openrouter-presets", id: "@pi-preset/fast" }, config)!;
+	const many = Array.from({ length: 14 }, (_, index) =>
+		endpoint({
+			provider_name: `Provider ${index}`,
+			tag: `p${index}/fast`,
+			throughput_last_30m: { p50: 300 + index },
+		}),
+	);
+	const options = rerouteOptions(parseEndpoints({ data: { endpoints: many } }), target);
+	assert.equal(options.length, 10);
+	assert.equal(options[0].value, "p13/fast");
+	assert.match(options[0].label, /Provider 13/);
+	assert.match(options[0].detail, /in \$0\.25 · out \$1 · cache \$0\.005\/M · 433ms · 313 t\/s · up 100%/);
+	assert.equal(formatPrice(0), "$0");
+	assert.match(describeEndpoint(parseEndpoints(PAYLOAD)[5]), /n\/a/);
+});
+
+async function loadExtension(branch: any[], settings?: unknown) {
+	if (settings !== undefined) writeSettings(settings);
+	const handlers = new Map<string, ((event: any, ctx: any) => Promise<any> | any)[]>();
+	const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> | void }>();
+	const appended: { customType: string; data: unknown }[] = [];
+	const notifications: { text: string; level: string }[] = [];
+	const sessionManager = {
+		getSessionId: () => "session-abc",
+		getBranch: () => branch,
+	};
+	const selections: string[] = [];
+	const ctx: any = {
+		mode: "rpc",
+		hasUI: true,
+		sessionManager,
+		model: { provider: "openrouter-presets", id: "@pi-preset/fast" },
+		modelRegistry: {
+			getApiKeyForProvider: async () => "test-key",
+			refresh: async () => ({ errors: new Map() }),
+			find: () => undefined,
+		},
+		getContextUsage: () => ({ tokens: 300000, contextWindow: 1048576, percent: 28.6 }),
+		ui: {
+			notify: (text: string, level: string) => {
+				notifications.push({ text, level });
+			},
+			select: async (_title: string, options: string[]) => {
+				const next = selections.shift();
+				return next !== undefined ? next : options[0];
+			},
+		},
+	};
+	const pi = {
+		registerTool: () => {},
+		registerProvider: () => {},
+		registerVirtualModel: () => {},
+		unregisterVirtualModel: () => {},
+		on: (event: string, handler: (event: any, ctx: any) => Promise<any> | any) => {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		},
+		registerCommand: (name: string, options: { handler: (args: string, ctx: any) => Promise<void> | void }) => {
+			commands.set(name, options);
+		},
+		appendEntry: (customType: string, data: unknown) => {
+			branch.push({ type: "custom", customType, data, id: `entry-${branch.length}` });
+			appended.push({ customType, data });
+		},
+		setModel: async () => true,
+	};
+	const { default: extension } = await import("../extensions/openrouter-tools/index.ts");
+	extension(pi as never);
+	return { handlers, commands, ctx, appended, notifications, selections };
+}
+
+function stubFetch(payload: unknown) {
+	globalThis.fetch = (async () =>
+		new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+}
+
+test("/reroute lists eligible endpoints and pins the selection with a new key", async () => {
+	stubFetch(PAYLOAD);
+	const branch: any[] = [];
+	const harness = await loadExtension(branch);
+	const command = harness.commands.get("reroute");
+	assert.ok(command, "the extension registers a reroute command");
+	await command.handler("", harness.ctx);
+	assert.equal(harness.appended.length, 1);
+	const entry = harness.appended[0];
+	assert.equal(entry.customType, StickyEntryType);
+	assert.deepEqual(entry.data, {
+		generation: 1,
+		route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214", provider: "Modal" },
+	});
+	assert.match(harness.notifications.at(-1)?.text ?? "", /Modal/);
+});
+
+test("before_provider_request pins the routed provider order for the matching model", async () => {
+	stubFetch(PAYLOAD);
+	const harness = await loadExtension([
+		{
+			type: "custom",
+			customType: StickyEntryType,
+			data: { generation: 1, route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214" } },
+		},
+	]);
+	const hook = harness.handlers.get("before_provider_request")?.[0];
+	assert.ok(hook);
+	const result = await hook(
+		{ type: "before_provider_request", payload: { model: "@pi-preset/fast", provider: { allow_fallbacks: true, sort: "throughput" } } },
+		harness.ctx,
+	);
+	assert.equal(result.model, "deepseek/deepseek-v4.1-flash-1214:nitro");
+	assert.deepEqual(result.provider, { allow_fallbacks: true, sort: "throughput", order: ["modal/fast"] });
+	const other = await hook(
+		{ type: "before_provider_request", payload: { model: "@pi-preset/other" } },
+		{ ...harness.ctx, model: { provider: "openrouter-presets", id: "@pi-preset/other" } },
+	);
+	assert.equal(other?.provider?.order, undefined);
+});
+
+test("route state ignores a route for another model", () => {
+	const route = { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214" };
+	assert.deepEqual(routeOrderForPayload(route, "deepseek/deepseek-v4.1-flash-1214:nitro"), ["modal/fast"]);
+	assert.equal(routeOrderForPayload(route, "vendor/other:nitro"), undefined);
+	assert.deepEqual(readStickyState([{ type: "custom", customType: StickyEntryType, data: { generation: 2 } }]), { generation: 2 });
+});
+
+test("/unstick reroutes to the top option when autoReroute is true", async () => {
+	stubFetch(PAYLOAD);
+	const branch: any[] = [];
+	const harness = await loadExtension(branch);
+	const command = harness.commands.get("unstick");
+	assert.ok(command);
+	await command.handler("", harness.ctx);
+	assert.deepEqual(harness.appended[0], {
+		customType: StickyEntryType,
+		data: {
+			generation: 1,
+			route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214", provider: "Modal" },
+		},
+	});
+	assert.match(harness.notifications.at(-1)?.text ?? "", /rerouted to Modal/);
+});
+
+test("/unstick rotates only the key and clears the route when autoReroute is false", async () => {
+	writeSettings({ autoReroute: false });
+	stubFetch(PAYLOAD);
+	const harness = await loadExtension([
+		{
+			type: "custom",
+			customType: StickyEntryType,
+			data: { generation: 1, route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214" } },
+		},
+	]);
+	const command = harness.commands.get("unstick");
+	assert.ok(command);
+	await command.handler("", harness.ctx);
+	assert.deepEqual(harness.appended, [{ customType: StickyEntryType, data: { generation: 2 } }]);
+	assert.equal(readStickyState(harness.ctx.sessionManager.getBranch()).route, undefined);
+});
+
+test("session_start runs auto reroute when enabled and skips it when disabled", async () => {
+	stubFetch(PAYLOAD);
+	writeSettings({ localPresets: { fast: { model: "deepseek/deepseek-v4.1-flash-1214" } } });
+	const branch: any[] = [];
+	const harness = await loadExtension(branch, undefined);
+	const sessionStart = harness.handlers.get("session_start")?.[0];
+	assert.ok(sessionStart);
+	await sessionStart({}, harness.ctx);
+	const sticky = harness.appended.filter((entry) => entry.customType === StickyEntryType);
+	assert.equal(sticky.length, 1);
+	assert.equal((sticky[0].data as any).route.slug, "modal/fast");
+
+	writeSettings({ autoReroute: false });
+	const disabled = await loadExtension([]);
+	await disabled.handlers.get("session_start")?.[0]({}, disabled.ctx);
+	assert.equal(disabled.appended.filter((entry) => entry.customType === StickyEntryType).length, 0);
+	writeSettings({
+		localPresets: {
+			fast: {
+				model: "deepseek/deepseek-v4.1-flash-1214",
+				suffix: ":nitro",
+				serviceTier: "ultrafast",
+				routing: { allow_fallbacks: true, sort: "throughput", max_price: { prompt: 0.3, completion: 1.5 } },
+			},
+		},
+	});
+});

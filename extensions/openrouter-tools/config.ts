@@ -42,6 +42,7 @@ export interface OpenRouterConfig {
 	routing: RoutingConfig;
 	modelRouting: Record<string, ModelRoutingConfig>;
 	localPresets: Record<string, LocalPreset>;
+	autoReroute: boolean;
 }
 
 /** Default routing settings. */
@@ -54,6 +55,7 @@ export const DEFAULT_CONFIG: OpenRouterConfig = {
 	routing: {},
 	modelRouting: {},
 	localPresets: {},
+	autoReroute: true,
 };
 
 function isRecord(value: unknown): value is { [key: string]: unknown } {
@@ -418,6 +420,7 @@ export function normalizeConfig(raw: unknown): OpenRouterConfig {
 		modelRouting,
 		modelStrictTools: normalizeModelStrictTools(source.modelStrictTools),
 		localPresets: normalizeLocalPresets(source.localPresets),
+		autoReroute: typeof source.autoReroute === "boolean" ? source.autoReroute : true,
 	};
 	if (typeof source.strictTools === "boolean") config.strictTools = source.strictTools;
 	return config;

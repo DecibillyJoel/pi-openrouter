@@ -85,6 +85,7 @@ test("normalizeConfig migrates allowFallbacks and modelProviderPins", () => {
 		"openrouter/vendor/model": { max_price: { prompt: 0.3 }, order: ["fireworks/us"] },
 	});
 	assert.deepEqual(Object.keys(config).sort(), [
+		"autoReroute",
 		"defaultSuffix",
 		"localPresets",
 		"modelRouting",
@@ -94,6 +95,14 @@ test("normalizeConfig migrates allowFallbacks and modelProviderPins", () => {
 		"routing",
 		"serviceTier",
 	]);
+});
+
+test("normalizeConfig defaults autoReroute to true and keeps a boolean value", () => {
+	assert.equal(normalizeConfig(undefined).autoReroute, true);
+	assert.equal(normalizeConfig({}).autoReroute, true);
+	assert.equal(normalizeConfig({ autoReroute: false }).autoReroute, false);
+	assert.equal(normalizeConfig({ autoReroute: true }).autoReroute, true);
+	assert.equal(normalizeConfig({ autoReroute: "no" }).autoReroute, true);
 });
 
 test("normalizeConfig migration keeps explicit routing fields", () => {

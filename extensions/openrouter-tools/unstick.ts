@@ -1,8 +1,20 @@
-/** Custom session entry that stores the rotated sticky generation. */
+/** Custom session entry that stores the rotated sticky generation and route. */
 export const StickyEntryType = "pi-openrouter-sticky";
 
 /** Maximum session_id length OpenRouter accepts. */
 export const STICKY_KEY_MAX_LENGTH = 256;
+
+/** One provider pin selected by /reroute or automatic reroute. */
+export interface StickyRoute {
+	slug: string;
+	model: string;
+	provider?: string;
+}
+
+export interface StickyState {
+	generation: number;
+	route?: StickyRoute;
+}
 
 /** Return the sticky key for one generation. Generation 0 keeps the session id. */
 export function stickyKey(sessionId: string, generation: number): string {
@@ -18,15 +30,39 @@ export interface StickyEntryLike {
 	data?: unknown;
 }
 
-/** Return the newest valid sticky generation on the branch, or 0 when none exists. */
-export function readStickyGeneration(entries: readonly StickyEntryLike[]): number {
+function readRoute(data: unknown): StickyRoute | undefined {
+	if (typeof data !== "object" || data === null) return undefined;
+	const raw = (data as { route?: unknown }).route;
+	if (typeof raw !== "object" || raw === null) return undefined;
+	const slug = (raw as { slug?: unknown }).slug;
+	const model = (raw as { model?: unknown }).model;
+	const provider = (raw as { provider?: unknown }).provider;
+	if (typeof slug !== "string" || !slug.trim()) return undefined;
+	if (typeof model !== "string" || !model.trim()) return undefined;
+	return {
+		slug: slug.trim(),
+		model: model.trim(),
+		...(typeof provider === "string" && provider.trim() ? { provider: provider.trim() } : {}),
+	};
+}
+
+/** Return the newest valid sticky state on the branch. */
+export function readStickyState(entries: readonly StickyEntryLike[]): StickyState {
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index];
 		if (entry?.type !== "custom" || entry.customType !== StickyEntryType) continue;
-		const generation = (entry.data as { generation?: unknown } | undefined)?.generation;
-		if (typeof generation === "number" && Number.isInteger(generation) && generation > 0) return generation;
+		const data = entry.data as { generation?: unknown; route?: unknown } | undefined;
+		const generation = data?.generation;
+		if (typeof generation !== "number" || !Number.isInteger(generation) || generation <= 0) continue;
+		const route = readRoute(data);
+		return route ? { generation, route } : { generation };
 	}
-	return 0;
+	return { generation: 0 };
+}
+
+/** Return the newest valid sticky generation on the branch, or 0 when none exists. */
+export function readStickyGeneration(entries: readonly StickyEntryLike[]): number {
+	return readStickyState(entries).generation;
 }
 
 /** Replace an existing x-session-id header, or add it when allowAdd is true. */
@@ -43,4 +79,14 @@ export function applyStickyHeader(
 	if (!allowAdd) return false;
 	headers["x-session-id"] = key;
 	return true;
+}
+
+/** Return the pinned provider order when the payload model matches the route. */
+export function routeOrderForPayload(
+	route: StickyRoute | undefined,
+	payloadModel: string,
+): string[] | undefined {
+	if (!route) return undefined;
+	const canonical = payloadModel.replace(/^openrouter\//, "").replace(/:(nitro|floor|exacto|online|free)$/i, "");
+	return canonical === route.model ? [route.slug] : undefined;
 }

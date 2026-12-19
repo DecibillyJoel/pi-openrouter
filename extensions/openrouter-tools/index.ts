@@ -29,7 +29,9 @@ import {
 } from "./config.js";
 import { requestJson } from "./http.js";
 import { bindVirtualPresets, syncVirtualPresets } from "./presets.js";
-import { StickyEntryType, applyStickyHeader, readStickyGeneration, stickyKey } from "./unstick.js";
+import { StickyEntryType, applyStickyHeader, readStickyState, routeOrderForPayload, stickyKey } from "./unstick.js";
+import { parseEndpoints, rerouteOptions, resolveRouteTarget, type EndpointInfo, type RouteTarget } from "./reroute.js";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	editLocalPresets,
 	editRouting,
@@ -45,6 +47,60 @@ const DESCRIPTION =
 	"Call an OpenRouter REST route with the stored API key. " +
 	`Paths are relative to ${BASE_URL}, for example "models", "credits", or "chat/completions". ` +
 	"For example: list the text models with path \"models\". Read the remaining credit with path \"credits\".";
+
+type RerouteContext = Pick<ExtensionContext, "model" | "modelRegistry" | "sessionManager" | "ui" | "getContextUsage">;
+
+async function fetchModelEndpoints(ctx: RerouteContext, modelId: string): Promise<EndpointInfo[]> {
+	const key = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER);
+	const payload = await requestJson<unknown>("GET", `/models/${modelId}/endpoints`, {
+		baseUrl: BASE_URL,
+		timeoutMs: REQUEST_TIMEOUT_MS,
+		key,
+	});
+	return parseEndpoints(payload);
+}
+
+async function rerouteCandidates(
+	ctx: RerouteContext,
+	config: OpenRouterConfig,
+): Promise<{ target: RouteTarget; options: ReturnType<typeof rerouteOptions> } | undefined> {
+	const target = resolveRouteTarget(ctx.model, config);
+	if (!target) return undefined;
+	const endpoints = await fetchModelEndpoints(ctx, target.model);
+	const usage = typeof ctx.getContextUsage === "function" ? ctx.getContextUsage() : undefined;
+	const promptTokens = typeof usage?.tokens === "number" && usage.tokens > 0 ? usage.tokens : undefined;
+	return { target, options: rerouteOptions(endpoints, target, { promptTokens }) };
+}
+
+async function rerouteAndAppend(
+	pi: ExtensionAPI,
+	ctx: RerouteContext,
+	config: OpenRouterConfig,
+	generation: number,
+): Promise<boolean> {
+	const candidates = await rerouteCandidates(ctx, config);
+	if (!candidates || candidates.options.length === 0) return false;
+	const option = candidates.options[0];
+	pi.appendEntry(StickyEntryType, {
+		generation,
+		route: { slug: option.value, model: candidates.target.model, provider: option.endpoint.providerName },
+	});
+	ctx.ui.notify(`OpenRouter rerouted to ${option.label} with sticky key -u${generation}.`, "info");
+	return true;
+}
+
+async function autoReroute(pi: ExtensionAPI, ctx: RerouteContext, config: OpenRouterConfig): Promise<void> {
+	const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation + 1;
+	try {
+		const applied = await rerouteAndAppend(pi, ctx, config, generation);
+		if (!applied) ctx.ui.notify("OpenRouter auto reroute: no eligible provider. The current routing stays.", "warning");
+	} catch (error) {
+		ctx.ui.notify(
+			`OpenRouter auto reroute failed: ${error instanceof Error ? error.message : String(error)}`,
+			"warning",
+		);
+	}
+}
 
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
@@ -94,11 +150,35 @@ export default function (pi: ExtensionAPI) {
 			ids.add(stripRoutingSuffixes(entry.id));
 		}
 		const next = requestModelId(model, config, ids);
-		if (next === model) return undefined;
-		return { ...(payload as Record<string, unknown>), model: next };
+		const result: Record<string, unknown> = { ...(payload as Record<string, unknown>) };
+		let changed = false;
+		if (next !== model) {
+			result.model = next;
+			changed = true;
+		}
+		const state = readStickyState(ctx.sessionManager?.getBranch?.() ?? []);
+		const order = routeOrderForPayload(state.route, next);
+		if (order) {
+			const existing =
+				typeof result.provider === "object" && result.provider !== null && !Array.isArray(result.provider)
+					? (result.provider as Record<string, unknown>)
+					: {};
+			result.provider = { ...existing, order };
+			changed = true;
+		}
+		return changed ? result : undefined;
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		try {
+			const config = await loadConfig();
+			const provider = ctx.model?.provider;
+			if (config.autoReroute && (provider === PROVIDER || provider === LOCAL_PRESET_PROVIDER)) {
+				await autoReroute(pi, ctx, config);
+			}
+		} catch {
+			// Automatic reroute is best effort. A failed fetch keeps the current routing.
+		}
 		try {
 			await ctx.modelRegistry.refresh({ providers: [PROVIDER], allowNetwork: true, force: true });
 		} catch {
@@ -141,7 +221,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("before_provider_headers", async (event, ctx) => {
-		const generation = readStickyGeneration(ctx.sessionManager?.getBranch?.() ?? []);
+		const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation;
 		if (generation <= 0) return;
 		const sessionId = ctx.sessionManager?.getSessionId?.();
 		if (!sessionId) return;
@@ -151,14 +231,71 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("unstick", {
-		description: "Rotate the OpenRouter sticky routing key for this session so the next request picks a fresh provider",
+		description: "Rotate the OpenRouter sticky routing key for this session, and reroute automatically when autoReroute is enabled",
 		handler: async (_args, ctx) => {
-			const generation = readStickyGeneration(ctx.sessionManager?.getBranch?.() ?? []) + 1;
+			const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation + 1;
+			try {
+				const config = await loadConfig();
+				if (config.autoReroute) {
+					const applied = await rerouteAndAppend(pi, ctx, config, generation);
+					if (applied) return;
+				}
+			} catch (error) {
+				ctx.ui.notify(
+					`OpenRouter reroute failed: ${error instanceof Error ? error.message : String(error)}. Rotated the sticky key only.`,
+					"warning",
+				);
+			}
 			pi.appendEntry(StickyEntryType, { generation });
 			ctx.ui.notify(
 				`OpenRouter sticky key rotated to -u${generation}. The next request picks a fresh provider.`,
 				"info",
 			);
+		},
+	});
+
+	pi.registerCommand("reroute", {
+		description: "Pick an OpenRouter provider endpoint for this session from the top eligible endpoints",
+		handler: async (_args, ctx) => {
+			try {
+				const config = await loadConfig();
+				const target = resolveRouteTarget(ctx.model, config);
+				if (!target) {
+					ctx.ui.notify("OpenRouter reroute: no local preset or OpenRouter model is selected.", "warning");
+					return;
+				}
+				const endpoints = await fetchModelEndpoints(ctx, target.model);
+				const usage = ctx.getContextUsage();
+				const options = rerouteOptions(endpoints, target, {
+					promptTokens: typeof usage?.tokens === "number" && usage.tokens > 0 ? usage.tokens : undefined,
+				});
+				if (options.length === 0) {
+					ctx.ui.notify(`OpenRouter reroute: no eligible provider for ${target.model}.`, "warning");
+					return;
+				}
+				const picked = await searchableList(
+					ctx,
+					`Reroute ${target.model}`,
+					options.map(({ value, label, detail }) => ({ value, label, detail })),
+				);
+				if (picked === undefined) return;
+				const option = options.find((item) => item.value === picked);
+				if (!option) return;
+				const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation + 1;
+				pi.appendEntry(StickyEntryType, {
+					generation,
+					route: { slug: option.value, model: target.model, provider: option.endpoint.providerName },
+				});
+				ctx.ui.notify(
+					`OpenRouter pinned ${option.label} with sticky key -u${generation}. The pin stays until the next /reroute or /unstick.`,
+					"info",
+				);
+			} catch (error) {
+				ctx.ui.notify(
+					`OpenRouter reroute failed: ${error instanceof Error ? error.message : String(error)}`,
+					"warning",
+				);
+			}
 		},
 	});
 
@@ -217,6 +354,7 @@ function summaryText(config: OpenRouterConfig): string {
 		`Strict tools: ${config.strictTools === undefined ? "default" : config.strictTools ? "on" : "off"}`,
 		`Per-model strict tools: ${countOf(config.modelStrictTools)}`,
 		`Local presets: ${countOf(config.localPresets)}`,
+		`Auto reroute: ${config.autoReroute ? "on" : "off"}`,
 	].join("\n");
 }
 
@@ -255,6 +393,7 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			{ value: "model-routing", label: `Per-model routing (${countOf(config.modelRouting)})` },
 			{ value: "model-strict-tools", label: `Per-model strict tools (${countOf(config.modelStrictTools)})` },
 			{ value: "local-presets", label: `Local presets (${countOf(config.localPresets)})` },
+			{ value: "auto-reroute", label: `Auto reroute: ${config.autoReroute ? "on" : "off"}` },
 			{ value: "refresh", label: "Refresh models" },
 			{ value: "done", label: "Done" },
 		];
@@ -341,6 +480,11 @@ async function runOpenRouterCommand(ctx: ExtensionCommandContext): Promise<void>
 			await saveConfig(config);
 			await refreshModels(ctx);
 			syncVirtualPresets(config, visibleChatModels());
+			continue;
+		}
+		if (choice === "auto-reroute") {
+			config = { ...config, autoReroute: !config.autoReroute };
+			await saveConfig(config);
 			continue;
 		}
 		if (choice === "local-presets") {

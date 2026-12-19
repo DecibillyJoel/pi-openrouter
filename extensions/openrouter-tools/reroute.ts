@@ -1,0 +1,276 @@
+/**
+ * Reroute candidates: read the OpenRouter endpoints list for one model,
+ * filter it with the active routing settings, and sort it for the picker.
+ */
+import {
+	LOCAL_PRESET_PREFIX,
+	localPresetRouting,
+	localPresetTier,
+	routingFor,
+	serviceTierFor,
+	stripRoutingSuffixes,
+	type RoutingConfig,
+	type ServiceTier,
+} from "./config.js";
+
+export interface EndpointPricing {
+	prompt: number;
+	completion: number;
+	cacheRead: number;
+	request: number;
+}
+
+export interface EndpointInfo {
+	providerName: string;
+	tag: string;
+	serviceTier: string | null;
+	status: number;
+	uptimeLast30m: number | null;
+	latencyP50: number | null;
+	throughputP50: number | null;
+	contextLength: number;
+	maxCompletionTokens: number | null;
+	quantization: string | null;
+	supportedParameters: string[];
+	pricing: EndpointPricing;
+}
+
+export interface RouteTarget {
+	model: string;
+	routing: RoutingConfig;
+	tier: ServiceTier;
+}
+
+export interface RerouteOption {
+	value: string;
+	label: string;
+	detail: string;
+	endpoint: EndpointInfo;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toNumber(value: unknown): number | undefined {
+	if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+	if (typeof value === "string" && value.trim() !== "") {
+		const parsed = Number(value);
+		return Number.isFinite(parsed) ? parsed : undefined;
+	}
+	return undefined;
+}
+
+function nullableNumber(value: unknown): number | null {
+	const parsed = toNumber(value);
+	return parsed === undefined ? null : parsed;
+}
+
+/** Dollars per token as a string (or number) to dollars per million tokens. */
+function perMillion(value: unknown): number {
+	const amount = toNumber(value);
+	if (amount === undefined || amount < 0) return 0;
+	return Number((amount * 1_000_000).toFixed(6));
+}
+
+function percentileP50(value: unknown): number | null {
+	if (!isRecord(value)) return null;
+	return nullableNumber(value.p50);
+}
+
+/** Parse the `GET /models/{id}/endpoints` payload into endpoint rows. */
+export function parseEndpoints(payload: unknown): EndpointInfo[] {
+	if (!isRecord(payload) || !isRecord(payload.data) || !Array.isArray(payload.data.endpoints)) return [];
+	const result: EndpointInfo[] = [];
+	for (const raw of payload.data.endpoints) {
+		if (!isRecord(raw)) continue;
+		const tag = typeof raw.tag === "string" ? raw.tag.trim() : "";
+		if (!tag) continue;
+		const pricing = isRecord(raw.pricing) ? raw.pricing : {};
+		const parameters = Array.isArray(raw.supported_parameters)
+			? raw.supported_parameters.filter((item): item is string => typeof item === "string")
+			: [];
+		result.push({
+			providerName: typeof raw.provider_name === "string" && raw.provider_name.trim() ? raw.provider_name : tag,
+			tag,
+			serviceTier: typeof raw.service_tier === "string" ? raw.service_tier.trim().toLowerCase() : null,
+			status: nullableNumber(raw.status) ?? 0,
+			uptimeLast30m: nullableNumber(raw.uptime_last_30m),
+			latencyP50: percentileP50(raw.latency_last_30m),
+			throughputP50: percentileP50(raw.throughput_last_30m),
+			contextLength: nullableNumber(raw.context_length) ?? 0,
+			maxCompletionTokens: nullableNumber(raw.max_completion_tokens),
+			quantization: typeof raw.quantization === "string" ? raw.quantization.trim().toLowerCase() : null,
+			supportedParameters: parameters,
+			pricing: {
+				prompt: perMillion(pricing.prompt),
+				completion: perMillion(pricing.completion),
+				cacheRead: perMillion(pricing.input_cache_read),
+				request: perMillion(pricing.request),
+			},
+		});
+	}
+	return result;
+}
+
+/** Resolve the session model and its routing settings into a routing target. */
+export function resolveRouteTarget(
+	model: { provider?: string; id?: string } | undefined,
+	config: {
+		routing: RoutingConfig;
+		serviceTier: ServiceTier;
+		localPresets: Record<string, { model: string; serviceTier?: ServiceTier; routing?: Record<string, unknown> }>;
+	},
+): RouteTarget | undefined {
+	const id = model?.id;
+	if (!id) return undefined;
+	if (id.startsWith("@preset/")) return undefined;
+	if (id.startsWith(LOCAL_PRESET_PREFIX)) {
+		const preset = config.localPresets[id.slice(LOCAL_PRESET_PREFIX.length)];
+		if (!preset) return undefined;
+		const routing = localPresetRouting(config as never, preset as never);
+		return {
+			model: stripRoutingSuffixes(preset.model),
+			routing,
+			tier: localPresetTier(config as never, preset as never),
+		};
+	}
+	const canonical = stripRoutingSuffixes(id.replace(/^openrouter\//, ""));
+	return {
+		model: canonical,
+		routing: routingFor(config as never, canonical),
+		tier: serviceTierFor(config as never, canonical),
+	};
+}
+
+/** Base slug matching: an exact tag or a base slug that covers variant tags. */
+export function slugMatches(entry: string, tag: string): boolean {
+	const slug = entry.trim().toLowerCase();
+	const endpoint = tag.trim().toLowerCase();
+	if (!slug) return false;
+	return endpoint === slug || endpoint.startsWith(`${slug}/`);
+}
+
+function endpointTier(endpoint: EndpointInfo): "default" | "priority" | "ultrafast" | "flex" {
+	const tier = endpoint.serviceTier;
+	if (tier === "priority" || tier === "fast") return "priority";
+	if (tier === "ultrafast") return "ultrafast";
+	if (tier === "flex") return "flex";
+	return "default";
+}
+
+/** Map the requested service tier to the endpoint tiers it can route to. */
+export function tierAllows(requested: ServiceTier, endpoint: EndpointInfo): boolean {
+	const tier = endpointTier(endpoint);
+	switch (requested) {
+		case "default":
+			return tier === "default";
+		case "flex":
+			return tier === "flex";
+		case "priority":
+			return tier === "default" || tier === "priority";
+		case "ultrafast":
+			return tier === "default" || tier === "priority" || tier === "ultrafast";
+		case "auto":
+		default:
+			return tier === "default" || tier === "priority";
+	}
+}
+
+function withinMaxPrice(endpoint: EndpointInfo, routing: RoutingConfig): boolean {
+	const max = routing.max_price;
+	if (!max) return true;
+	if (typeof max.prompt === "number" && endpoint.pricing.prompt > max.prompt) return false;
+	if (typeof max.completion === "number" && endpoint.pricing.completion > max.completion) return false;
+	if (typeof max.request === "number" && endpoint.pricing.request > max.request) return false;
+	return true;
+}
+
+/** Filter endpoints with the routing fields and the current context size. */
+export function eligibleEndpoints(
+	endpoints: readonly EndpointInfo[],
+	target: RouteTarget,
+	options?: { promptTokens?: number },
+): EndpointInfo[] {
+	const routing = target.routing;
+	const only = routing.only ?? [];
+	const ignore = routing.ignore ?? [];
+	const quantizations = (routing.quantizations ?? []).map((item) => item.trim().toLowerCase()).filter(Boolean);
+	const promptTokens = options?.promptTokens ?? 0;
+	return endpoints.filter((endpoint) => {
+		if (endpoint.status < 0) return false;
+		if (only.length > 0 && !only.some((slug) => slugMatches(slug, endpoint.tag))) return false;
+		if (ignore.some((slug) => slugMatches(slug, endpoint.tag))) return false;
+		if (quantizations.length > 0) {
+			if (!endpoint.quantization || !quantizations.includes(endpoint.quantization)) return false;
+		}
+		if (!withinMaxPrice(endpoint, routing)) return false;
+		if (!tierAllows(target.tier, endpoint)) return false;
+		if (promptTokens > 0 && endpoint.contextLength < promptTokens) return false;
+		if (routing.require_parameters === true) {
+			const parameters = new Set(endpoint.supportedParameters);
+			if (!parameters.has("tools") || !parameters.has("reasoning_effort")) return false;
+		}
+		return true;
+	});
+}
+
+/** Sort endpoints by the configured sort field: throughput, latency or price. */
+export function sortEndpoints(endpoints: readonly EndpointInfo[], sort: RoutingConfig["sort"]): EndpointInfo[] {
+	const list = [...endpoints];
+	const nullLast = (value: number | null, compare: (a: number, b: number) => number) => {
+		if (value === null) return Number.POSITIVE_INFINITY;
+		return value;
+	};
+	if (sort === "latency") {
+		list.sort((a, b) => {
+			if (a.latencyP50 === null && b.latencyP50 === null) return a.tag.localeCompare(b.tag);
+			return (nullLast(a.latencyP50, (x, y) => x - y) - nullLast(b.latencyP50, (x, y) => x - y)) ||
+				a.tag.localeCompare(b.tag);
+		});
+		return list;
+	}
+	if (sort === "price") {
+		list.sort((a, b) => a.pricing.prompt - b.pricing.prompt || a.tag.localeCompare(b.tag));
+		return list;
+	}
+	list.sort((a, b) => {
+		if (a.throughputP50 === null && b.throughputP50 === null) return a.tag.localeCompare(b.tag);
+		if (a.throughputP50 === null) return 1;
+		if (b.throughputP50 === null) return -1;
+		return b.throughputP50 - a.throughputP50 || a.tag.localeCompare(b.tag);
+	});
+	return list;
+}
+
+/** Format a per-million-token price without trailing zeroes. */
+export function formatPrice(perMillionDollars: number): string {
+	const fixed = perMillionDollars >= 1 ? perMillionDollars.toFixed(2) : perMillionDollars.toFixed(4);
+	const trimmed = fixed.replace(/\.?0+$/, "");
+	return `$${trimmed === "" ? "0" : trimmed}`;
+}
+
+/** One-line metrics text for a picker row. */
+export function describeEndpoint(endpoint: EndpointInfo): string {
+	const price = `in ${formatPrice(endpoint.pricing.prompt)} · out ${formatPrice(endpoint.pricing.completion)} · cache ${formatPrice(endpoint.pricing.cacheRead)}/M`;
+	const latency = endpoint.latencyP50 === null ? "n/a" : `${Math.round(endpoint.latencyP50)}ms`;
+	const throughput = endpoint.throughputP50 === null ? "n/a" : `${Math.round(endpoint.throughputP50)} t/s`;
+	const uptime = endpoint.uptimeLast30m === null ? "n/a" : `${endpoint.uptimeLast30m.toFixed(0)}%`;
+	return `${price} · ${latency} · ${throughput} · up ${uptime}`;
+}
+
+/** Build the top picker rows for a routing target. */
+export function rerouteOptions(
+	endpoints: readonly EndpointInfo[],
+	target: RouteTarget,
+	options?: { promptTokens?: number; limit?: number },
+): RerouteOption[] {
+	const limit = options?.limit ?? 10;
+	const eligible = sortEndpoints(eligibleEndpoints(endpoints, target, options), target.routing.sort);
+	return eligible.slice(0, limit).map((endpoint) => ({
+		value: endpoint.tag,
+		label: `${endpoint.providerName} · ${endpoint.tag}`,
+		detail: describeEndpoint(endpoint),
+		endpoint,
+	}));
+}

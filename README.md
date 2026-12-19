@@ -19,6 +19,8 @@ With this package you can:
 - Use the OpenRouter presets on your account as models.
 - Call any OpenRouter REST route from a tool.
 - Rotate the OpenRouter sticky routing key for a session with `/unstick`.
+- List the top eligible provider endpoints and pin one with `/reroute`.
+- Reroute automatically on session load and on `/unstick` with `autoReroute`.
 
 ## Install
 
@@ -30,10 +32,11 @@ pi loads the entry point declared under the `pi` key in `package.json`: `extensi
 
 ## Use
 
-The extension adds two commands and one tool:
+The extension adds three commands and one tool:
 
-- `/openrouter` opens the menu to configure OpenRouter suffixes, service tiers, provider routing, strict tools, and local presets.
-- `/unstick` rotates the OpenRouter sticky routing key for this session.
+- `/openrouter` opens the menu to configure OpenRouter suffixes, service tiers, provider routing, strict tools, local presets, and auto reroute.
+- `/unstick` rotates the OpenRouter sticky routing key for this session. With `autoReroute` enabled, it also pins the top provider endpoint.
+- `/reroute` lists the top 10 eligible provider endpoints and pins the chosen one for the rest of the session.
 - `openrouter_request` calls any route under `https://openrouter.ai/api/v1`.
 
 ## Configuration
@@ -52,7 +55,8 @@ The default block:
   "modelRouting": {},
   "strictTools": false,
   "modelStrictTools": {},
-  "localPresets": {}
+  "localPresets": {},
+  "autoReroute": true
 }
 ```
 
@@ -134,6 +138,29 @@ OpenRouter sticky routing keys on `session_id`. The pi-ai request builder sends 
 - Caps the key at 256 characters, the OpenRouter `session_id` limit.
 
 `/unstick` changes no settings file and no request payload. The next request lets OpenRouter choose a provider with the configured routing fields. The route can still select the same provider. OpenRouter Logs group the requests under the new `session_id`. The warm cache on the old provider is not used.
+
+## Reroute and auto reroute
+
+The extension reads the OpenRouter endpoint list for the selected model. It removes endpoints that the routing settings exclude, then sorts the rest with the configured `sort` field. `/reroute` shows the top 10:
+
+- Provider name and endpoint tag.
+- Input, output and cache-read price per million tokens.
+- Latency p50, throughput p50 and 30-minute uptime.
+
+A selected endpoint becomes the first entry of `provider.order` on later requests. The pin also rotates the sticky key, so OpenRouter routes to the chosen endpoint. The pin stays until the next `/reroute`, the next `/unstick`, or the next model change.
+
+Filters:
+
+- `status` below 0: a degraded endpoint stays out of the list.
+- `only`, `ignore` and `quantizations`.
+- `max_price` for `prompt`, `completion` and `request`.
+- Service tier: `auto`, `priority` and `ultrafast` include default and priority endpoints. `ultrafast` also includes ultrafast endpoints. `flex` includes flex endpoints only. `default` includes default endpoints only.
+- `context_length` at least the current context token count.
+- `require_parameters` requires `tools` and `reasoning_effort`.
+
+`autoReroute` defaults to `true`. When it is on, the extension runs the same procedure and pins the top endpoint on session load or reload, and on `/unstick`. When `/unstick` runs with `autoReroute` off, it rotates the key and clears the provider pin. An endpoint fetch failure keeps the current routing and shows a warning.
+
+The sticky entry data holds the pin: `{ "generation": n, "route": { "slug": "<endpoint tag>", "model": "<canonical model>", "provider": "<name>" } }`. An entry without `route` clears the pin.
 
 ## Local presets
 
