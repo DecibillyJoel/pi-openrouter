@@ -163,9 +163,9 @@ Filters:
 The `balanced` score is arithmetic from the endpoint fields. It uses the eligible endpoint medians:
 
 - `price = (1.898547 * cacheRead + 0.12448 * prompt + 0.282764 * completion) ^ 1.036763`
-- `score = price + 0.085003 * medianPrice * (latencyP50 / medianLatency) + 0.32142 * medianPrice * ((medianThroughput / throughputP50) ^ 1.81637)`
+- `score = price + 0.106254 * medianPrice * (latencyP50 / medianLatency) + 0.401775 * medianPrice * ((medianThroughput / throughputP50) ^ 1.81637)`
 - When `requestCount` is positive, subtract `0.177386 * medianPrice * min(log(requestCount / medianRequests), log(10))`. When `requestCount` is missing, add `0.324235 * medianPrice`.
-- When the endpoint service tier is `priority`, add `0.157714 * medianPrice`. When 30-minute uptime is missing, add `0.038339 * medianPrice`.
+- When 30-minute uptime is missing, add `0.038339 * medianPrice`.
 
 Lower scores win. An endpoint without latency or throughput data goes last. The request count comes from `perf_last_30m_by_workload.text_generation.request_count` in the endpoints payload.
 

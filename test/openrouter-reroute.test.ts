@@ -360,6 +360,21 @@ test("sortEndpoints balanced prefers endpoints with more requests and penalizes 
 	assert.equal(sorted.at(-1), "quiet/endpoint");
 });
 
+test("sortEndpoints balanced ignores the priority service tier", () => {
+	const base = {
+		latency_last_30m: { p50: 400 },
+		throughput_last_30m: { p50: 200 },
+		pricing: { prompt: "0.0000001", completion: "0.0000004", input_cache_read: "0.00000002", request: "0" },
+	};
+	const priority = endpoint({ ...base, tag: "a/priority", service_tier: "priority" });
+	const standard = endpoint({ ...base, tag: "b/default", service_tier: null });
+	const sorted = sortEndpoints(
+		parseEndpoints({ data: { endpoints: [standard, priority] } }),
+		"balanced",
+	).map((item: any) => item.tag);
+	assert.deepEqual(sorted, ["a/priority", "b/default"]);
+});
+
 test("sortEndpoints keeps the endpoint order when sort is unset", () => {
 	const endpoints = parseEndpoints(PAYLOAD);
 	assert.deepEqual(

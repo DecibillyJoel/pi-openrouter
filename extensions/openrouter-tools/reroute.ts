@@ -342,14 +342,13 @@ const BALANCED_CACHE_WEIGHT = 1.898547;
 const BALANCED_PROMPT_WEIGHT = 0.12448;
 const BALANCED_COMPLETION_WEIGHT = 0.282764;
 const BALANCED_PRICE_POWER = 1.036763;
-const BALANCED_RELATIVE_LATENCY_WEIGHT = 0.085003;
-const BALANCED_SPEED_WEIGHT = 0.32142;
+const BALANCED_RELATIVE_LATENCY_WEIGHT = 0.106254;
+const BALANCED_SPEED_WEIGHT = 0.401775;
 const BALANCED_SPEED_POWER = 1.81637;
 const BALANCED_REQUEST_WEIGHT = 0.177386;
 const BALANCED_REQUEST_CAP = 10;
 const BALANCED_MISSING_REQUEST_PENALTY = 0.324235;
 const BALANCED_MISSING_UPTIME_PENALTY = 0.038339;
-const BALANCED_PRIORITY_PENALTY = 0.157714;
 
 function median(values: readonly number[]): number | undefined {
 	const sorted = values.filter((value) => Number.isFinite(value)).sort((a, b) => a - b);
@@ -406,7 +405,6 @@ function balancedScore(endpoint: EndpointInfo, medians: BalancedMedians): number
 	let score = balancedPrice(endpoint);
 	score += BALANCED_RELATIVE_LATENCY_WEIGHT * medians.price * (endpoint.latencyP50 / medians.latency);
 	score += BALANCED_SPEED_WEIGHT * medians.price * ((medians.throughput / endpoint.throughputP50) ** BALANCED_SPEED_POWER);
-	if (endpointTier(endpoint) === "priority") score += BALANCED_PRIORITY_PENALTY * medians.price;
 	if (endpoint.requestCount !== null && endpoint.requestCount > 0) {
 		const ratio = endpoint.requestCount / medians.requests;
 		score -= BALANCED_REQUEST_WEIGHT * medians.price * Math.min(Math.log(ratio), Math.log(BALANCED_REQUEST_CAP));
