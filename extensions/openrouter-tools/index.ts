@@ -29,7 +29,7 @@ import {
 } from "./config.js";
 import { requestJson } from "./http.js";
 import { bindVirtualPresets, syncVirtualPresets } from "./presets.js";
-import { StickyEntryType, applyStickyHeader, readStickyState, routeOrderForPayload, stickyKey } from "./unstick.js";
+import { StickyEntryType, applyStickyHeader, readStickyState, routeSlugForPayload, stickyKey } from "./unstick.js";
 import { parseEndpoints, rerouteOptions, resolveRouteTarget, type EndpointInfo, type RouteTarget } from "./reroute.js";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -157,13 +157,15 @@ export default function (pi: ExtensionAPI) {
 			changed = true;
 		}
 		const state = readStickyState(ctx.sessionManager?.getBranch?.() ?? []);
-		const order = routeOrderForPayload(state.route, next);
-		if (order) {
+		const slug = routeSlugForPayload(state.route, next);
+		if (slug) {
 			const existing =
 				typeof result.provider === "object" && result.provider !== null && !Array.isArray(result.provider)
 					? (result.provider as Record<string, unknown>)
 					: {};
-			result.provider = { ...existing, order };
+			// An endpoint pin uses `only`. A priority endpoint outranks a default endpoint
+			// when `service_tier` is set, so `order` alone does not pin a default endpoint.
+			result.provider = { ...existing, only: [slug] };
 			changed = true;
 		}
 		return changed ? result : undefined;

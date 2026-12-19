@@ -46,7 +46,7 @@ const { parseEndpoints, resolveRouteTarget, eligibleEndpoints, sortEndpoints, re
 	"../extensions/openrouter-tools/reroute.ts"
 );
 const { loadConfigSync } = await import("../extensions/openrouter-tools/config.ts");
-const { StickyEntryType, readStickyState, routeOrderForPayload } = await import(
+const { StickyEntryType, readStickyState, routeSlugForPayload } = await import(
 	"../extensions/openrouter-tools/unstick.ts"
 );
 
@@ -316,18 +316,18 @@ test("before_provider_request pins the routed provider order for the matching mo
 		harness.ctx,
 	);
 	assert.equal(result.model, "deepseek/deepseek-v4.1-flash-1214:nitro");
-	assert.deepEqual(result.provider, { allow_fallbacks: true, sort: "throughput", order: ["modal/fast"] });
+	assert.deepEqual(result.provider, { allow_fallbacks: true, sort: "throughput", only: ["modal/fast"] });
 	const other = await hook(
 		{ type: "before_provider_request", payload: { model: "@pi-preset/other" } },
 		{ ...harness.ctx, model: { provider: "openrouter-presets", id: "@pi-preset/other" } },
 	);
-	assert.equal(other?.provider?.order, undefined);
+	assert.equal(other?.provider?.only, undefined);
 });
 
 test("route state ignores a route for another model", () => {
 	const route = { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214" };
-	assert.deepEqual(routeOrderForPayload(route, "deepseek/deepseek-v4.1-flash-1214:nitro"), ["modal/fast"]);
-	assert.equal(routeOrderForPayload(route, "vendor/other:nitro"), undefined);
+	assert.equal(routeSlugForPayload(route, "deepseek/deepseek-v4.1-flash-1214:nitro"), "modal/fast");
+	assert.equal(routeSlugForPayload(route, "vendor/other:nitro"), undefined);
 	assert.deepEqual(readStickyState([{ type: "custom", customType: StickyEntryType, data: { generation: 2 } }]), { generation: 2 });
 });
 

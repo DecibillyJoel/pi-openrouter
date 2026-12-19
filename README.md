@@ -147,7 +147,7 @@ The extension reads the OpenRouter endpoint list for the selected model. It remo
 - Input, output and cache-read price per million tokens.
 - Latency p50, throughput p50 and 30-minute uptime.
 
-A selected endpoint becomes the first entry of `provider.order` on later requests. The pin also rotates the sticky key, so OpenRouter routes to the chosen endpoint. The pin stays until the next `/reroute`, the next `/unstick`, or the next model change.
+A selected endpoint becomes the only entry of `provider.only` on later requests. The extension uses `only` because a priority endpoint outranks a default endpoint when `service_tier` is set, so `provider.order` alone does not pin a default endpoint. The pin also rotates the sticky key, so OpenRouter routes to the chosen endpoint. The pin stays until the next `/reroute`, the next `/unstick`, or the next model change. Other providers stay out of the route while the pin is active.
 
 Filters:
 
