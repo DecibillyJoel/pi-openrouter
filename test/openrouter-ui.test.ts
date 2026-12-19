@@ -334,21 +334,37 @@ test("editRoutingMap Add discards pending edits on escape", async () => {
 	assert.deepEqual(result, {});
 });
 
-test("editLocalPreset discards pending routing edits on escape", async () => {
+test("editLocalPreset saves pending routing edits on escape", async () => {
 	const selects = [
 		"Routing fields: sort=throughput",
 		"max_price: (unset)",
 		"prompt: (unset)",
 		"Back",
 		undefined,
-		"Back",
 	];
 	const ctx = makeUiCtx(selects, ["0.4"]);
 	const result = await editLocalPreset(ctx as any, "Local presets", "fast", {
 		model: "vendor/model",
 		routing: { sort: "throughput" },
 	});
-	assert.deepEqual(result, { model: "vendor/model", routing: { sort: "throughput" } });
+	assert.deepEqual(result, { model: "vendor/model", routing: { sort: "throughput", max_price: { prompt: 0.4 } } });
+});
+
+test("editLocalPreset saves a max_price draft when escape closes the price menu", async () => {
+	const selects = [
+		"Routing fields: max_price=prompt=0.3,completion=1.5",
+		"max_price: prompt=0.3,completion=1.5",
+		"prompt: 0.3",
+		undefined,
+		"Back",
+		undefined,
+	];
+	const ctx = makeUiCtx(selects, ["0.4"]);
+	const result = await editLocalPreset(ctx as any, "Local presets", "fast", {
+		model: "vendor/model",
+		routing: { max_price: { prompt: 0.3, completion: 1.5 } },
+	});
+	assert.deepEqual(result, { model: "vendor/model", routing: { max_price: { prompt: 0.4, completion: 1.5 } } });
 });
 
 test("the global routing row discards pending edits on escape", async () => {

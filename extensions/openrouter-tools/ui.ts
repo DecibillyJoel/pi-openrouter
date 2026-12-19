@@ -382,6 +382,7 @@ async function editNumberMapField(
 	keys: readonly string[],
 	initial: Record<string, number> | undefined,
 	allowNull: boolean,
+	escapeSaves = false,
 ): Promise<FieldEditResult> {
 	const initialValues = initial ?? {};
 	const draft: Record<string, number> = { ...initialValues };
@@ -394,8 +395,8 @@ async function editNumberMapField(
 		if (allowNull) rows.push({ value: "__map_null__", label: "Removed (null)" });
 		rows.push({ value: "__map_back__", label: "Back" });
 		const choice = await searchableList(ctx, field, rows);
-		if (choice === undefined) return { action: "cancel" };
-		if (choice === "__map_back__") {
+		if (choice === undefined && !escapeSaves) return { action: "cancel" };
+		if (choice === "__map_back__" || choice === undefined) {
 			const draftKeys = Object.keys(draft);
 			const initialKeys = Object.keys(initialValues);
 			const unchanged =
@@ -421,6 +422,7 @@ async function editListField(
 	field: RoutingField,
 	current: string[] | undefined,
 	allowNull: boolean,
+	escapeSaves = false,
 ): Promise<FieldEditResult> {
 	const initial = current ?? [];
 	const draft = [...initial];
@@ -432,8 +434,8 @@ async function editListField(
 		if (allowNull) rows.push({ value: "__list_null__", label: "Removed (null)" });
 		rows.push({ value: "__list_back__", label: "Back" });
 		const choice = await searchableList(ctx, field, rows);
-		if (choice === undefined) return { action: "cancel" };
-		if (choice === "__list_back__") {
+		if (choice === undefined && !escapeSaves) return { action: "cancel" };
+		if (choice === "__list_back__" || choice === undefined) {
 			const unchanged = draft.length === initial.length && draft.every((item, index) => item === initial[index]);
 			if (unchanged) return { action: "cancel" };
 			return draft.length > 0
@@ -475,6 +477,7 @@ async function editLimitField(
 	field: "preferred_min_throughput" | "preferred_max_latency",
 	current: RoutingValue | null | undefined,
 	allowNull: boolean,
+	escapeSaves = false,
 ): Promise<FieldEditResult> {
 	while (true) {
 		const options = ["Single value", "Percentiles", "Unset", ...(allowNull ? ["Removed (null)"] : [])];
@@ -492,7 +495,7 @@ async function editLimitField(
 			}
 			return { action: "set", value: result.value };
 		}
-		return editNumberMapField(ctx, field, PERCENTILE_KEYS, numberMap(current, PERCENTILE_KEYS), allowNull);
+		return editNumberMapField(ctx, field, PERCENTILE_KEYS, numberMap(current, PERCENTILE_KEYS), allowNull, escapeSaves);
 	}
 }
 
@@ -503,18 +506,19 @@ async function editRoutingField(
 	field: RoutingField,
 	current: RoutingValue | null | undefined,
 	allowNull: boolean,
+	escapeSaves = false,
 ): Promise<FieldEditResult> {
 	if (BOOLEAN_FIELDS.has(field)) return editChoiceField(ctx, field, ["true", "false"], allowNull);
 	if (field === "data_collection") return editChoiceField(ctx, field, DATA_COLLECTION_VALUES, allowNull);
 	if (field === "sort") return editChoiceField(ctx, field, SORT_VALUES, allowNull);
 	if (field === "max_price") {
-		return editNumberMapField(ctx, field, MAX_PRICE_KEYS, numberMap(current, MAX_PRICE_KEYS), allowNull);
+		return editNumberMapField(ctx, field, MAX_PRICE_KEYS, numberMap(current, MAX_PRICE_KEYS), allowNull, escapeSaves);
 	}
 	if (LIST_FIELDS.has(field)) {
-		return editListField(ctx, field, Array.isArray(current) ? current : undefined, allowNull);
+		return editListField(ctx, field, Array.isArray(current) ? current : undefined, allowNull, escapeSaves);
 	}
 	if (field === "preferred_min_throughput" || field === "preferred_max_latency") {
-		return editLimitField(ctx, field, current, allowNull);
+		return editLimitField(ctx, field, current, allowNull, escapeSaves);
 	}
 	return { action: "cancel" };
 }
@@ -525,6 +529,7 @@ export async function editRouting(
 	title: string,
 	entry: ModelRoutingConfig,
 	allowNull: boolean,
+	escapeSaves = false,
 ): Promise<ModelRoutingConfig | undefined> {
 	const next: Record<string, RoutingValue | null> = { ...entry };
 	const backValue = "__routing_done__";
@@ -543,10 +548,10 @@ export async function editRouting(
 			{ value: backValue, label: "Back", detail: "close this list" },
 		];
 		const choice = await searchableList(ctx, title, rows);
-		if (choice === undefined) return undefined;
-		if (choice === backValue) return next as ModelRoutingConfig;
+		if (choice === undefined && !escapeSaves) return undefined;
+		if (choice === backValue || choice === undefined) return next as ModelRoutingConfig;
 		const field = choice as RoutingField;
-		const result = await editRoutingField(ctx, field, next[field], allowNull);
+		const result = await editRoutingField(ctx, field, next[field], allowNull, escapeSaves);
 		if (result.action === "cancel") continue;
 		if (result.action === "delete") delete next[field];
 		else next[field] = result.value;
@@ -653,8 +658,7 @@ export async function editLocalPreset(
 			{ value: backValue, label: "Back", detail: "close this preset" },
 		];
 		const choice = await searchableList(ctx, `${title}: ${name}`, rows);
-		if (choice === undefined) return undefined;
-		if (choice === backValue) return current;
+		if (choice === undefined || choice === backValue) return current;
 		if (choice === "model") {
 			const next = await selectCanonicalModel(ctx, "Select target model");
 			if (next) current.model = next;
@@ -685,7 +689,7 @@ export async function editLocalPreset(
 			continue;
 		}
 		if (choice === "routing") {
-			const edited = await editRouting(ctx, `Routing fields: ${name}`, current.routing ?? {}, true);
+			const edited = await editRouting(ctx, `Routing fields: ${name}`, current.routing ?? {}, true, true);
 			if (edited === undefined) continue;
 			if (Object.keys(edited).length > 0) current.routing = edited;
 			else delete current.routing;
