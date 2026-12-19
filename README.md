@@ -147,7 +147,7 @@ The extension reads the OpenRouter endpoint list for the selected model. It remo
 - Input, output and cache-read price per million tokens.
 - Latency p50, throughput p50 and 30-minute uptime.
 
-A selected endpoint becomes the only entry of `provider.only` on later requests. The extension uses `only` because a priority endpoint outranks a default endpoint when `service_tier` is set, so `provider.order` alone does not pin a default endpoint. The pin also rotates the sticky key, so OpenRouter routes to the chosen endpoint. The pin stays until the next `/reroute`, the next `/unstick`, or the next model change. Other providers stay out of the route while the pin is active.
+A selected endpoint becomes the only entry of `provider.only` on later requests. The extension uses `only` because a priority endpoint outranks a default endpoint when `service_tier` is set, so `provider.order` alone does not pin a default endpoint. The pin also rotates the sticky key, so OpenRouter routes to the chosen endpoint. The pin stays until the next `/reroute`, the next `/unstick`, the next model change, or a session reload with `autoReroute` on. Other providers stay out of the route while the pin is active.
 
 Filters:
 
@@ -156,9 +156,11 @@ Filters:
 - `max_price` for `prompt`, `completion` and `request`.
 - Service tier: `auto`, `priority` and `ultrafast` include default and priority endpoints. `ultrafast` also includes ultrafast endpoints. `flex` includes flex endpoints only. `default` includes default endpoints only.
 - `context_length` at least the current context token count.
-- `require_parameters` requires `tools` and `reasoning_effort`.
+- `require_parameters` requires `tools`, and `reasoning_effort` for reasoning models.
+- `order` ranks the listed endpoints first.
+- `preferred_min_throughput` and `preferred_max_latency` move endpoints that meet the thresholds ahead of endpoints that do not. All specified percentiles must pass. `preferred_max_latency` uses seconds, and the endpoint latency is divided by 1000 from milliseconds.
 
-`autoReroute` defaults to `true`. When it is on, the extension runs the same procedure and pins the top endpoint on session load or reload, and on `/unstick`. When `/unstick` runs with `autoReroute` off, it rotates the key and clears the provider pin. An endpoint fetch failure keeps the current routing and shows a warning.
+`autoReroute` defaults to `true`. When it is on, the extension runs the same procedure and pins the top endpoint on session load or reload, and on `/unstick`. A reload with `autoReroute` on replaces an earlier manual pin. When `/unstick` runs with `autoReroute` off, it rotates the key and clears the provider pin. An endpoint fetch failure keeps the current routing and shows a warning.
 
 The sticky entry data holds the pin: `{ "generation": n, "route": { "slug": "<endpoint tag>", "model": "<canonical model>", "provider": "<name>" } }`. An entry without `route` clears the pin.
 

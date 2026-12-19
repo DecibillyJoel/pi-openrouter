@@ -122,12 +122,35 @@ const PAYLOAD = {
 	},
 };
 
+test("parseEndpoints keeps the per-request price in dollars and converts token prices per million", () => {
+	const parsed = parseEndpoints({
+		data: {
+			endpoints: [
+				endpoint({
+					tag: "fee/provider",
+					pricing: { prompt: "0.00000002", completion: "0.0000001", input_cache_read: "0.000000014", request: "0.0001", image: "0.04" },
+				}),
+			],
+		},
+	});
+	assert.deepEqual(parsed[0].pricing, { prompt: 0.02, completion: 0.1, cacheRead: 0.014, request: 0.0001, image: 0.04 });
+	const target = {
+		model: "vendor/model",
+		tier: "auto" as const,
+		reasoning: false,
+		routing: { max_price: { request: 0.001 } },
+	};
+	assert.equal(eligibleEndpoints(parsed, target).length, 1);
+	const blocked = { ...target, routing: { max_price: { request: 0.00005 } } };
+	assert.equal(eligibleEndpoints(parsed, blocked).length, 0);
+});
+
 test("parseEndpoints converts prices to per-million and reads p50 metrics", () => {
 	const endpoints = parseEndpoints(PAYLOAD);
 	assert.equal(endpoints.length, 6);
 	const modal = endpoints.find((item: any) => item.tag === "modal/fast");
 	assert.ok(modal);
-	assert.deepEqual(modal.pricing, { prompt: 0.25, completion: 1, cacheRead: 0.005, request: 0 });
+	assert.deepEqual(modal.pricing, { prompt: 0.25, completion: 1, cacheRead: 0.005, request: 0, image: 0 });
 	assert.equal(modal.latencyP50, 433);
 	assert.equal(modal.throughputP50, 357);
 	assert.equal(modal.uptimeLast30m, 100);
@@ -151,6 +174,8 @@ test("resolveRouteTarget reads the local preset model, routing and tier", () => 
 	});
 	assert.equal(resolveRouteTarget({ provider: "openrouter-presets", id: "@pi-preset/missing" }, config), undefined);
 	assert.equal(resolveRouteTarget({ provider: "openrouter", id: "@preset/remote" }, config), undefined);
+	assert.equal(resolveRouteTarget({ provider: "anthropic", id: "vendor/model" }, config), undefined);
+	assert.equal(resolveRouteTarget({ provider: "openrouter", id: "vendor/model", reasoning: true }, config)?.reasoning, true);
 	const regular = resolveRouteTarget({ provider: "openrouter", id: "vendor/model:nitro" }, config);
 	assert.equal(regular?.model, "vendor/model");
 });
@@ -188,6 +213,17 @@ test("eligibleEndpoints applies max_price, tier, status, context and routing fie
 	assert.deepEqual(quantized.map((item: any) => item.tag), ["slow/endpoint"]);
 	const strict = eligibleEndpoints(endpoints, { ...target, routing: { ...target.routing, require_parameters: true } });
 	assert.equal(strict.some((item: any) => item.tag === "slow/endpoint"), false);
+	const toolsOnly = parseEndpoints({
+		data: { endpoints: [endpoint({ tag: "tools/only", supported_parameters: ["tools"] })] },
+	});
+	assert.equal(
+		eligibleEndpoints(toolsOnly, { ...target, reasoning: true, routing: { require_parameters: true } }).length,
+		0,
+	);
+	assert.equal(
+		eligibleEndpoints(toolsOnly, { ...target, reasoning: false, routing: { require_parameters: true } }).length,
+		1,
+	);
 });
 
 test("sortEndpoints orders by throughput, latency and price", () => {
@@ -201,6 +237,56 @@ test("sortEndpoints orders by throughput, latency and price", () => {
 	const byPrice = sortEndpoints(endpoints, "price").map((item: any) => item.tag);
 	assert.equal(byPrice[0], "fireworks/flex");
 	assert.equal(byPrice.at(-1), "fireworks/ultrafast");
+});
+
+test("sortEndpoints honors configured order, performance thresholds and slow endpoints move last", () => {
+	const endpoints = parseEndpoints(PAYLOAD).filter((item: any) => item.status >= 0);
+	const ordered = sortEndpoints(endpoints, { sort: "throughput", order: ["fireworks/flex", "digitalocean"] }).map(
+		(item: any) => item.tag,
+	);
+	assert.equal(ordered[0], "fireworks/flex");
+	assert.equal(ordered[1], "digitalocean");
+	assert.equal(ordered.at(-1), "slow/endpoint");
+	const preferred = sortEndpoints(endpoints, {
+		sort: "throughput",
+		preferred_min_throughput: { p50: 320 },
+		preferred_max_latency: { p50: 0.45 },
+	}).map((item: any) => item.tag);
+	assert.equal(preferred[0], "fireworks/ultrafast");
+	assert.ok(preferred.indexOf("fireworks/ultrafast") < preferred.indexOf("digitalocean"));
+	assert.equal(preferred.at(-1), "slow/endpoint");
+	const preferredLatency = sortEndpoints(endpoints, {
+		sort: "throughput",
+		preferred_max_latency: { p50: 0.433 },
+	}).map((item: any) => item.tag);
+	assert.equal(preferredLatency[0], "fireworks/ultrafast");
+	const noEndpointMeets = sortEndpoints(endpoints, {
+		sort: "throughput",
+		preferred_min_throughput: 100000,
+	}).map((item: any) => item.tag);
+	assert.equal(noEndpointMeets[0], "fireworks/ultrafast");
+	assert.equal(noEndpointMeets.length, endpoints.length);
+});
+
+test("session model change clears a pin for another model and keeps a pin for the same model", async () => {
+	stubFetch(PAYLOAD);
+	const branch = [
+		{
+			type: "custom",
+			customType: StickyEntryType,
+			data: { generation: 1, route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214" } },
+		},
+	];
+	const harness = await loadExtension(branch);
+	const hook = harness.handlers.get("model_select")?.[0];
+	assert.ok(hook);
+	await hook({ model: { provider: "openrouter", id: "vendor/other" } }, harness.ctx);
+	assert.deepEqual(harness.appended.at(-1), { customType: StickyEntryType, data: { generation: 1 } });
+	assert.equal(readStickyState(branch).route, undefined);
+	assert.equal(
+		(await hook({ model: { provider: "openrouter-presets", id: "@pi-preset/fast" } }, harness.ctx)) ?? undefined,
+		undefined,
+	);
 });
 
 test("rerouteOptions returns at most 10 rows with metrics in the detail", () => {
@@ -217,7 +303,7 @@ test("rerouteOptions returns at most 10 rows with metrics in the detail", () => 
 	assert.equal(options.length, 10);
 	assert.equal(options[0].value, "p13/fast");
 	assert.match(options[0].label, /Provider 13/);
-	assert.match(options[0].detail, /in \$0\.25 · out \$1 · cache \$0\.005\/M · 433ms · 313 t\/s · up 100%/);
+	assert.match(options[0].detail, /in \$0\.25\/M · out \$1\/M · cache \$0\.005\/M · 433ms · 313 t\/s · up 100%/);
 	assert.equal(formatPrice(0), "$0");
 	assert.match(describeEndpoint(parseEndpoints(PAYLOAD)[5]), /n\/a/);
 });
@@ -324,10 +410,16 @@ test("before_provider_request pins the routed provider order for the matching mo
 	assert.equal(other?.provider?.only, undefined);
 });
 
-test("route state ignores a route for another model", () => {
+test("route state matches model suffixes and ignores another model", () => {
 	const route = { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214" };
 	assert.equal(routeSlugForPayload(route, "deepseek/deepseek-v4.1-flash-1214:nitro"), "modal/fast");
 	assert.equal(routeSlugForPayload(route, "vendor/other:nitro"), undefined);
+	assert.equal(
+		routeSlugForPayload({ slug: "x", model: "vendor/model:free" }, "vendor/model:free:nitro"),
+		"x",
+	);
+	assert.equal(routeSlugForPayload({ slug: "x", model: "vendor/model:free" }, "vendor/model"), undefined);
+	assert.equal(routeSlugForPayload({ slug: "x", model: "vendor/model" }, "vendor/model:free"), "x");
 	assert.deepEqual(readStickyState([{ type: "custom", customType: StickyEntryType, data: { generation: 2 } }]), { generation: 2 });
 });
 

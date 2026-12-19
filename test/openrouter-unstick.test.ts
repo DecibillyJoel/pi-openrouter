@@ -162,6 +162,20 @@ test("before_provider_headers leaves a non-OpenRouter request unchanged", async 
 	assert.deepEqual(headers, { accept: "application/json" });
 });
 
+test("before_provider_headers keeps an existing x-session-id of another provider", async () => {
+	const harness = await loadExtension([
+		{ type: "custom", customType: StickyEntryType, data: { generation: 1 } },
+	]);
+	const hook = harness.handlers.get("before_provider_headers")?.[0];
+	assert.ok(hook);
+	const headers: Record<string, string | null> = { "x-session-id": "other-session" };
+	await hook(
+		{ type: "before_provider_headers", headers },
+		{ ...harness.ctx, model: { provider: "anthropic", id: "vendor/model" } },
+	);
+	assert.equal(headers["x-session-id"], "other-session");
+});
+
 test("/unstick rotates the session key and appends a persistent entry", async () => {
 	const harness = await loadExtension([]);
 	const command = harness.commands.get("unstick");

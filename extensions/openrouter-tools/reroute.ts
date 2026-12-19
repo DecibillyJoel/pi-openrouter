@@ -4,20 +4,31 @@
  */
 import {
 	LOCAL_PRESET_PREFIX,
+	LOCAL_PRESET_PROVIDER,
+	PROVIDER,
 	localPresetRouting,
 	localPresetTier,
 	routingFor,
 	serviceTierFor,
 	stripRoutingSuffixes,
+	type LatencyPercentiles,
 	type RoutingConfig,
 	type ServiceTier,
 } from "./config.js";
+
+export interface Percentiles {
+	p50: number | null;
+	p75: number | null;
+	p90: number | null;
+	p99: number | null;
+}
 
 export interface EndpointPricing {
 	prompt: number;
 	completion: number;
 	cacheRead: number;
 	request: number;
+	image: number;
 }
 
 export interface EndpointInfo {
@@ -28,6 +39,8 @@ export interface EndpointInfo {
 	uptimeLast30m: number | null;
 	latencyP50: number | null;
 	throughputP50: number | null;
+	latencyPercentiles: Percentiles;
+	throughputPercentiles: Percentiles;
 	contextLength: number;
 	maxCompletionTokens: number | null;
 	quantization: string | null;
@@ -39,6 +52,7 @@ export interface RouteTarget {
 	model: string;
 	routing: RoutingConfig;
 	tier: ServiceTier;
+	reasoning: boolean;
 }
 
 export interface RerouteOption {
@@ -73,9 +87,14 @@ function perMillion(value: unknown): number {
 	return Number((amount * 1_000_000).toFixed(6));
 }
 
-function percentileP50(value: unknown): number | null {
-	if (!isRecord(value)) return null;
-	return nullableNumber(value.p50);
+function parsePercentiles(value: unknown): Percentiles {
+	const raw = isRecord(value) ? value : {};
+	return {
+		p50: nullableNumber(raw.p50),
+		p75: nullableNumber(raw.p75),
+		p90: nullableNumber(raw.p90),
+		p99: nullableNumber(raw.p99),
+	};
 }
 
 /** Parse the `GET /models/{id}/endpoints` payload into endpoint rows. */
@@ -90,14 +109,18 @@ export function parseEndpoints(payload: unknown): EndpointInfo[] {
 		const parameters = Array.isArray(raw.supported_parameters)
 			? raw.supported_parameters.filter((item): item is string => typeof item === "string")
 			: [];
+		const latency = parsePercentiles(raw.latency_last_30m);
+		const throughput = parsePercentiles(raw.throughput_last_30m);
 		result.push({
 			providerName: typeof raw.provider_name === "string" && raw.provider_name.trim() ? raw.provider_name : tag,
 			tag,
 			serviceTier: typeof raw.service_tier === "string" ? raw.service_tier.trim().toLowerCase() : null,
 			status: nullableNumber(raw.status) ?? 0,
 			uptimeLast30m: nullableNumber(raw.uptime_last_30m),
-			latencyP50: percentileP50(raw.latency_last_30m),
-			throughputP50: percentileP50(raw.throughput_last_30m),
+			latencyP50: latency.p50,
+			throughputP50: throughput.p50,
+			latencyPercentiles: latency,
+			throughputPercentiles: throughput,
 			contextLength: nullableNumber(raw.context_length) ?? 0,
 			maxCompletionTokens: nullableNumber(raw.max_completion_tokens),
 			quantization: typeof raw.quantization === "string" ? raw.quantization.trim().toLowerCase() : null,
@@ -106,7 +129,8 @@ export function parseEndpoints(payload: unknown): EndpointInfo[] {
 				prompt: perMillion(pricing.prompt),
 				completion: perMillion(pricing.completion),
 				cacheRead: perMillion(pricing.input_cache_read),
-				request: perMillion(pricing.request),
+				request: Math.max(0, toNumber(pricing.request) ?? 0),
+				image: Math.max(0, toNumber(pricing.image) ?? 0),
 			},
 		});
 	}
@@ -115,7 +139,7 @@ export function parseEndpoints(payload: unknown): EndpointInfo[] {
 
 /** Resolve the session model and its routing settings into a routing target. */
 export function resolveRouteTarget(
-	model: { provider?: string; id?: string } | undefined,
+	model: { provider?: string; id?: string; reasoning?: boolean } | undefined,
 	config: {
 		routing: RoutingConfig;
 		serviceTier: ServiceTier;
@@ -124,6 +148,8 @@ export function resolveRouteTarget(
 ): RouteTarget | undefined {
 	const id = model?.id;
 	if (!id) return undefined;
+	if (model?.provider && model.provider !== PROVIDER && model.provider !== LOCAL_PRESET_PROVIDER) return undefined;
+	const reasoning = model.reasoning === true;
 	if (id.startsWith("@preset/")) return undefined;
 	if (id.startsWith(LOCAL_PRESET_PREFIX)) {
 		const preset = config.localPresets[id.slice(LOCAL_PRESET_PREFIX.length)];
@@ -133,6 +159,7 @@ export function resolveRouteTarget(
 			model: stripRoutingSuffixes(preset.model),
 			routing,
 			tier: localPresetTier(config as never, preset as never),
+			reasoning,
 		};
 	}
 	const canonical = stripRoutingSuffixes(id.replace(/^openrouter\//, ""));
@@ -140,6 +167,7 @@ export function resolveRouteTarget(
 		model: canonical,
 		routing: routingFor(config as never, canonical),
 		tier: serviceTierFor(config as never, canonical),
+		reasoning,
 	};
 }
 
@@ -183,6 +211,7 @@ function withinMaxPrice(endpoint: EndpointInfo, routing: RoutingConfig): boolean
 	if (typeof max.prompt === "number" && endpoint.pricing.prompt > max.prompt) return false;
 	if (typeof max.completion === "number" && endpoint.pricing.completion > max.completion) return false;
 	if (typeof max.request === "number" && endpoint.pricing.request > max.request) return false;
+	if (typeof max.image === "number" && endpoint.pricing.image > max.image) return false;
 	return true;
 }
 
@@ -209,38 +238,90 @@ export function eligibleEndpoints(
 		if (promptTokens > 0 && endpoint.contextLength < promptTokens) return false;
 		if (routing.require_parameters === true) {
 			const parameters = new Set(endpoint.supportedParameters);
-			if (!parameters.has("tools") || !parameters.has("reasoning_effort")) return false;
+			if (!parameters.has("tools")) return false;
+			if (target.reasoning && !parameters.has("reasoning_effort")) return false;
 		}
 		return true;
 	});
 }
 
-/** Sort endpoints by the configured sort field: throughput, latency or price. */
-export function sortEndpoints(endpoints: readonly EndpointInfo[], sort: RoutingConfig["sort"]): EndpointInfo[] {
-	const list = [...endpoints];
-	const nullLast = (value: number | null, compare: (a: number, b: number) => number) => {
-		if (value === null) return Number.POSITIVE_INFINITY;
-		return value;
-	};
-	if (sort === "latency") {
-		list.sort((a, b) => {
+function cutoffValue(
+	value: number | LatencyPercentiles | undefined,
+): Partial<Record<"p50" | "p75" | "p90" | "p99", number>> | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value === "number") return { p50: value };
+	return value;
+}
+
+function meetsMinThroughput(endpoint: EndpointInfo, value: number | LatencyPercentiles | undefined): boolean {
+	const cutoffs = cutoffValue(value);
+	if (!cutoffs) return true;
+	for (const key of ["p50", "p75", "p90", "p99"] as const) {
+		const cutoff = cutoffs[key];
+		if (typeof cutoff !== "number") continue;
+		const actual = endpoint.throughputPercentiles[key];
+		if (actual === null || actual < cutoff) return false;
+	}
+	return true;
+}
+
+function meetsMaxLatency(endpoint: EndpointInfo, value: number | LatencyPercentiles | undefined): boolean {
+	const cutoffs = cutoffValue(value);
+	if (!cutoffs) return true;
+	for (const key of ["p50", "p75", "p90", "p99"] as const) {
+		const cutoff = cutoffs[key];
+		if (typeof cutoff !== "number") continue;
+		const actual = endpoint.latencyPercentiles[key];
+		if (actual === null || actual / 1000 > cutoff) return false;
+	}
+	return true;
+}
+
+function orderRank(endpoint: EndpointInfo, routing: RoutingConfig): number {
+	const order = routing.order ?? [];
+	if (order.length === 0) return 0;
+	const index = order.findIndex((slug) => slugMatches(slug, endpoint.tag));
+	return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+}
+
+function preferredRank(endpoint: EndpointInfo, routing: RoutingConfig): number {
+	return meetsMinThroughput(endpoint, routing.preferred_min_throughput) &&
+		meetsMaxLatency(endpoint, routing.preferred_max_latency)
+		? 0
+		: 1;
+}
+
+/** Sort endpoints by order, performance preferences, and the configured sort field. */
+export function sortEndpoints(
+	endpoints: readonly EndpointInfo[],
+	sortOrRouting: RoutingConfig["sort"] | RoutingConfig,
+): EndpointInfo[] {
+	const routing: RoutingConfig = typeof sortOrRouting === "string" || sortOrRouting === undefined
+		? { sort: sortOrRouting }
+		: sortOrRouting;
+	const sort = routing.sort;
+	const compare = (a: EndpointInfo, b: EndpointInfo): number => {
+		if (sort === "latency") {
 			if (a.latencyP50 === null && b.latencyP50 === null) return a.tag.localeCompare(b.tag);
-			return (nullLast(a.latencyP50, (x, y) => x - y) - nullLast(b.latencyP50, (x, y) => x - y)) ||
-				a.tag.localeCompare(b.tag);
-		});
-		return list;
-	}
-	if (sort === "price") {
-		list.sort((a, b) => a.pricing.prompt - b.pricing.prompt || a.tag.localeCompare(b.tag));
-		return list;
-	}
-	list.sort((a, b) => {
+			if (a.latencyP50 === null) return 1;
+			if (b.latencyP50 === null) return -1;
+			return a.latencyP50 - b.latencyP50 || a.tag.localeCompare(b.tag);
+		}
+		if (sort === "price") {
+			return a.pricing.prompt - b.pricing.prompt || a.tag.localeCompare(b.tag);
+		}
 		if (a.throughputP50 === null && b.throughputP50 === null) return a.tag.localeCompare(b.tag);
 		if (a.throughputP50 === null) return 1;
 		if (b.throughputP50 === null) return -1;
 		return b.throughputP50 - a.throughputP50 || a.tag.localeCompare(b.tag);
+	};
+	return [...endpoints].sort((a, b) => {
+		const order = orderRank(a, routing) - orderRank(b, routing);
+		if (order !== 0) return order;
+		const preferred = preferredRank(a, routing) - preferredRank(b, routing);
+		if (preferred !== 0) return preferred;
+		return compare(a, b);
 	});
-	return list;
 }
 
 /** Format a per-million-token price without trailing zeroes. */
@@ -252,7 +333,7 @@ export function formatPrice(perMillionDollars: number): string {
 
 /** One-line metrics text for a picker row. */
 export function describeEndpoint(endpoint: EndpointInfo): string {
-	const price = `in ${formatPrice(endpoint.pricing.prompt)} · out ${formatPrice(endpoint.pricing.completion)} · cache ${formatPrice(endpoint.pricing.cacheRead)}/M`;
+	const price = `in ${formatPrice(endpoint.pricing.prompt)}/M · out ${formatPrice(endpoint.pricing.completion)}/M · cache ${formatPrice(endpoint.pricing.cacheRead)}/M`;
 	const latency = endpoint.latencyP50 === null ? "n/a" : `${Math.round(endpoint.latencyP50)}ms`;
 	const throughput = endpoint.throughputP50 === null ? "n/a" : `${Math.round(endpoint.throughputP50)} t/s`;
 	const uptime = endpoint.uptimeLast30m === null ? "n/a" : `${endpoint.uptimeLast30m.toFixed(0)}%`;
@@ -266,7 +347,7 @@ export function rerouteOptions(
 	options?: { promptTokens?: number; limit?: number },
 ): RerouteOption[] {
 	const limit = options?.limit ?? 10;
-	const eligible = sortEndpoints(eligibleEndpoints(endpoints, target, options), target.routing.sort);
+	const eligible = sortEndpoints(eligibleEndpoints(endpoints, target, options), target.routing);
 	return eligible.slice(0, limit).map((endpoint) => ({
 		value: endpoint.tag,
 		label: `${endpoint.providerName} · ${endpoint.tag}`,

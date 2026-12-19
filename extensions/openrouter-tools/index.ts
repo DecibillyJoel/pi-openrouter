@@ -3,7 +3,7 @@
  * the credential that the harness already stores.
  */
 import { readFile, writeFile } from "node:fs/promises";
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createOpenRouterProvider, visibleChatModels } from "./catalog.js";
 import {
@@ -31,7 +31,6 @@ import { requestJson } from "./http.js";
 import { bindVirtualPresets, syncVirtualPresets } from "./presets.js";
 import { StickyEntryType, applyStickyHeader, readStickyState, routeSlugForPayload, stickyKey } from "./unstick.js";
 import { parseEndpoints, rerouteOptions, resolveRouteTarget, type EndpointInfo, type RouteTarget } from "./reroute.js";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	editLocalPresets,
 	editRouting,
@@ -72,28 +71,33 @@ async function rerouteCandidates(
 	return { target, options: rerouteOptions(endpoints, target, { promptTokens }) };
 }
 
+type RerouteResult = "applied" | "no-target" | "no-eligible";
+
 async function rerouteAndAppend(
 	pi: ExtensionAPI,
 	ctx: RerouteContext,
 	config: OpenRouterConfig,
 	generation: number,
-): Promise<boolean> {
+): Promise<RerouteResult> {
 	const candidates = await rerouteCandidates(ctx, config);
-	if (!candidates || candidates.options.length === 0) return false;
+	if (!candidates) return "no-target";
+	if (candidates.options.length === 0) return "no-eligible";
 	const option = candidates.options[0];
 	pi.appendEntry(StickyEntryType, {
 		generation,
 		route: { slug: option.value, model: candidates.target.model, provider: option.endpoint.providerName },
 	});
 	ctx.ui.notify(`OpenRouter rerouted to ${option.label} with sticky key -u${generation}.`, "info");
-	return true;
+	return "applied";
 }
 
 async function autoReroute(pi: ExtensionAPI, ctx: RerouteContext, config: OpenRouterConfig): Promise<void> {
 	const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation + 1;
 	try {
-		const applied = await rerouteAndAppend(pi, ctx, config, generation);
-		if (!applied) ctx.ui.notify("OpenRouter auto reroute: no eligible provider. The current routing stays.", "warning");
+		const result = await rerouteAndAppend(pi, ctx, config, generation);
+		if (result === "no-eligible") {
+			ctx.ui.notify("OpenRouter auto reroute: no eligible provider. The current routing stays.", "warning");
+		}
 	} catch (error) {
 		ctx.ui.notify(
 			`OpenRouter auto reroute failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -223,13 +227,26 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("before_provider_headers", async (event, ctx) => {
+		const provider = ctx.model?.provider;
+		if (provider !== PROVIDER && provider !== LOCAL_PRESET_PROVIDER) return;
 		const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation;
 		if (generation <= 0) return;
 		const sessionId = ctx.sessionManager?.getSessionId?.();
 		if (!sessionId) return;
-		const provider = ctx.model?.provider;
-		const allowAdd = provider === PROVIDER || provider === LOCAL_PRESET_PROVIDER;
-		applyStickyHeader(event.headers, stickyKey(sessionId, generation), allowAdd);
+		applyStickyHeader(event.headers, stickyKey(sessionId, generation), true);
+	});
+
+	pi.on("model_select", async (event, ctx) => {
+		try {
+			const state = readStickyState(ctx.sessionManager?.getBranch?.() ?? []);
+			if (!state.route) return;
+			const config = await loadConfig();
+			const next = resolveRouteTarget(event.model ?? ctx.model, config);
+			if (next?.model === state.route.model) return;
+			pi.appendEntry(StickyEntryType, { generation: state.generation });
+		} catch {
+			// A missing model or config keeps the stored route pin.
+		}
 	});
 
 	pi.registerCommand("unstick", {
@@ -239,8 +256,14 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const config = await loadConfig();
 				if (config.autoReroute) {
-					const applied = await rerouteAndAppend(pi, ctx, config, generation);
-					if (applied) return;
+					const result = await rerouteAndAppend(pi, ctx, config, generation);
+					if (result === "applied") return;
+					if (result === "no-eligible") {
+						ctx.ui.notify(
+							"OpenRouter auto reroute found no eligible provider. Rotating the sticky key only.",
+							"warning",
+						);
+					}
 				}
 			} catch (error) {
 				ctx.ui.notify(
@@ -289,7 +312,7 @@ export default function (pi: ExtensionAPI) {
 					route: { slug: option.value, model: target.model, provider: option.endpoint.providerName },
 				});
 				ctx.ui.notify(
-					`OpenRouter pinned ${option.label} with sticky key -u${generation}. The pin stays until the next /reroute or /unstick.`,
+					`OpenRouter pinned ${option.label} with sticky key -u${generation}. The pin stays until the next /reroute, /unstick, model change, or auto-reroute reload.`,
 					"info",
 				);
 			} catch (error) {

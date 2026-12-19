@@ -84,6 +84,9 @@ export function applyStickyHeader(
 /** Return the pinned endpoint slug when the payload model matches the route. */
 export function routeSlugForPayload(route: StickyRoute | undefined, payloadModel: string): string | undefined {
 	if (!route) return undefined;
-	const canonical = payloadModel.replace(/^openrouter\//, "").replace(/:(nitro|floor|exacto|online|free)$/i, "");
-	return canonical === route.model ? route.slug : undefined;
+	const routeModel = route.model.replace(/^openrouter\//, "");
+	const payload = payloadModel.replace(/^openrouter\//, "").replace(/:(nitro|floor|exacto|online)$/i, "");
+	if (payload === routeModel) return route.slug;
+	if (!routeModel.endsWith(":free") && payload === `${routeModel}:free`) return route.slug;
+	return undefined;
 }
