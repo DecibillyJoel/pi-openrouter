@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import { createOpenRouterProvider, visibleChatModels } from "./catalog.js";
 import {
 	BASE_URL,
+	LOCAL_PRESET_PROVIDER,
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
 	ROUTING_SUFFIXES,
@@ -18,8 +19,10 @@ import {
 	normalizeLocalPresets,
 	normalizeRouting,
 	normalizeSuffix,
+	requestModelId,
 	saveConfig,
 	settingsPath,
+	stripRoutingSuffixes,
 	syncLocalPresetPatterns,
 	type OpenRouterConfig,
 	type ServiceTier,
@@ -76,11 +79,46 @@ export default function (pi: ExtensionAPI) {
 	pi.registerProvider(createOpenRouterProvider());
 	bindVirtualPresets(pi, visibleChatModels());
 
+	pi.on("before_provider_request", async (event, ctx) => {
+		const payload = event.payload;
+		if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+		const model = (payload as { model?: unknown }).model;
+		if (typeof model !== "string") return undefined;
+		const provider = ctx.model?.provider;
+		if (ctx.model && provider !== PROVIDER && provider !== LOCAL_PRESET_PROVIDER) return undefined;
+		const config = await loadConfig();
+		const ids = new Set<string>();
+		for (const entry of visibleChatModels()) {
+			ids.add(entry.id);
+			ids.add(stripRoutingSuffixes(entry.id));
+		}
+		const next = requestModelId(model, config, ids);
+		if (next === model) return undefined;
+		return { ...(payload as Record<string, unknown>), model: next };
+	});
+
 	pi.on("session_start", async (_event, ctx) => {
 		try {
 			await ctx.modelRegistry.refresh({ providers: [PROVIDER], allowNetwork: true, force: true });
 		} catch {
 			// A failed refresh keeps the stored catalog. The guards still work with it.
+		}
+		try {
+			const entries = ctx.sessionManager?.getBranch?.() ?? [];
+			for (let index = entries.length - 1; index >= 0; index--) {
+				const entry = entries[index];
+				if (entry.type !== "model_change") continue;
+				if (entry.provider === PROVIDER) {
+					const canonical = stripRoutingSuffixes(entry.modelId);
+					if (canonical !== entry.modelId) {
+						const model = ctx.modelRegistry.find(PROVIDER, canonical);
+						if (model) await pi.setModel(model);
+					}
+				}
+				break;
+			}
+		} catch {
+			// A missing registry or model keeps the stored session model.
 		}
 		try {
 			const path = settingsPath();

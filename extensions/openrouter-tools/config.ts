@@ -289,17 +289,6 @@ export function normalizeLocalPresets(raw: unknown): Record<string, LocalPreset>
 	return result;
 }
 
-/** Return the request model id for a local preset. */
-export function localPresetRequestModel(
-	config: OpenRouterConfig,
-	preset: LocalPreset,
-	catalogIds?: ReadonlySet<string>,
-): string {
-	const suffix = preset.suffix ?? config.defaultSuffix;
-	if (suffix === ":free") return catalogIds?.has(`${preset.model}:free`) ? `${preset.model}:free` : preset.model;
-	return `${preset.model}${suffix}`;
-}
-
 /** Return the service tier for a local preset. */
 export function localPresetTier(config: OpenRouterConfig, preset: LocalPreset): ServiceTier {
 	return preset.serviceTier ?? config.serviceTier;
@@ -501,12 +490,32 @@ function strictBase(compat: Record<string, unknown>): { present: boolean; value:
 	return { present: false, value: typeof compat.supportsStrictMode === "boolean" ? compat.supportsStrictMode : undefined };
 }
 
+/** Return the suffix when the catalog lists it. The `:free` suffix needs a catalog entry. */
+function allowedSuffix(canonicalId: string, suffix: string, catalogIds?: ReadonlySet<string>): string {
+	if (suffix !== ":free") return suffix;
+	if (canonicalId.endsWith(":free")) return "";
+	return catalogIds?.has(`${canonicalId}:free`) ? ":free" : "";
+}
+
 /** Return the suffix to append. The `:free` suffix needs a catalog entry. */
 export function resolveSuffix(config: OpenRouterConfig, canonicalId: string, catalogIds?: ReadonlySet<string>): string {
 	const canonical = stripRoutingSuffixes(canonicalId);
-	const suffix = suffixFor(config, canonical);
-	if (suffix === ":free") return catalogIds?.has(`${canonical}:free`) ? ":free" : "";
-	return suffix;
+	return allowedSuffix(canonical, suffixFor(config, canonical), catalogIds);
+}
+
+/** Return the model id that a request sends. Routing suffixes apply here, not to the catalog id. */
+export function requestModelId(modelId: string, config: OpenRouterConfig, catalogIds?: ReadonlySet<string>): string {
+	if (modelId.startsWith("@preset/")) return modelId;
+	if (modelId.startsWith(LOCAL_PRESET_PREFIX)) {
+		const preset = config.localPresets[modelId.slice(LOCAL_PRESET_PREFIX.length)];
+		if (!preset) return modelId;
+		const canonical = stripRoutingSuffixes(preset.model);
+		const raw = preset.suffix ?? config.defaultSuffix;
+		const suffix = raw ? normalizeSuffix(raw) : "";
+		return `${canonical}${allowedSuffix(canonical, suffix, catalogIds)}`;
+	}
+	const canonical = stripRoutingSuffixes(modelId);
+	return `${canonical}${resolveSuffix(config, canonical, catalogIds)}`;
 }
 
 function openAiBaseUrl(baseUrl: string): string {
@@ -518,13 +527,7 @@ function openAiBaseUrl(baseUrl: string): string {
 export function applyModelSettings<T extends ProviderModelConfig>(model: T, config: OpenRouterConfig, catalogIds?: ReadonlySet<string>, options?: { keepId?: boolean }): T {
 	const source = model as unknown as { id: string; api?: string; baseUrl?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } };
 	const stripped = stripRoutingSuffixes(source.id);
-	const configId = stripped.endsWith(":free") ? stripped.slice(0, -":free".length) : stripped;
-	let id = source.id;
-	if (!options?.keepId) {
-		let suffix = resolveSuffix(config, configId, catalogIds);
-		if (suffix === ":free" && stripped.endsWith(":free")) suffix = "";
-		id = `${stripped}${suffix}`;
-	}
+	const id = options?.keepId ? source.id : stripped;
 	const next: { id: string; api?: string; baseUrl?: string; compat?: { openRouterRouting?: unknown; [key: string]: unknown }; samplingParams?: { service_tier?: string; [key: string]: unknown } } = { ...(source as object), id };
 	const compat: { openRouterRouting?: unknown; [key: string]: unknown } = { ...(source.compat ?? {}) };
 	const routing = routingFor(config, stripped);
@@ -637,7 +640,6 @@ interface AliasModel {
 	name: string;
 	api?: string;
 	baseUrl?: string;
-	requestModelId?: string;
 	compat?: { openRouterRouting?: unknown; [key: string]: unknown };
 	samplingParams?: { service_tier?: string; [key: string]: unknown };
 }
@@ -695,9 +697,7 @@ function localPresetModel(
 	preset: LocalPreset,
 	source: ProviderModelConfig | undefined,
 	config: OpenRouterConfig,
-	catalogIds: ReadonlySet<string>,
 ): ProviderModelConfig {
-	const requestModelId = localPresetRequestModel(config, preset, catalogIds);
 	const id = `${LOCAL_PRESET_PREFIX}${name}`;
 	const base = (
 		source
@@ -716,8 +716,7 @@ function localPresetModel(
 					contextWindow: 128000,
 					maxTokens: 8192,
 				}
-	) as unknown as AliasModel & { requestModelId?: string };
-	base.requestModelId = requestModelId;
+	) as unknown as AliasModel;
 	if (base.compat) base.compat = { ...base.compat };
 	if (base.samplingParams) base.samplingParams = { ...base.samplingParams };
 	clearAliasOverrides(base);
@@ -771,15 +770,13 @@ export function localPresetVirtualModels(
 	catalog: readonly ProviderModelConfig[],
 	config: OpenRouterConfig,
 ): PresetVirtualModel[] {
-	const catalogIds = new Set(catalog.map((model) => model.id));
-	for (const id of [...catalogIds]) catalogIds.add(stripRoutingSuffixes(id));
 	const sourceById = new Map<string, ProviderModelConfig>();
 	for (const model of catalog) {
 		if (!sourceById.has(model.id)) sourceById.set(model.id, model);
 	}
 	const result: PresetVirtualModel[] = [];
 	for (const [name, preset] of Object.entries(config.localPresets)) {
-		const target = localPresetModel(name, preset, sourceFor(sourceById, preset.model), config, catalogIds);
+		const target = localPresetModel(name, preset, sourceFor(sourceById, preset.model), config);
 		const reasoning = (target as unknown as { reasoning?: boolean }).reasoning;
 		const levels = reasoning ? [...EXTENDED_THINKING_LEVELS] : ["off"];
 		const input = ((target as unknown as { input?: string[] }).input ?? ["text"]).filter(
@@ -1248,12 +1245,4 @@ export function syncLocalPresetPatterns(patterns: unknown, names: readonly strin
 		changed++;
 	}
 	return [next, changed];
-}
-
-/** Return the model that a request must send. Local presets map to their target model id. */
-export function resolveRequestModel<T extends { id: string }>(model: T): T {
-	if (!model.id.startsWith(LOCAL_PRESET_PREFIX)) return model;
-	const requestModelId = (model as T & { requestModelId?: unknown }).requestModelId;
-	if (typeof requestModelId !== "string" || requestModelId.length === 0) return model;
-	return { ...model, id: requestModelId };
 }

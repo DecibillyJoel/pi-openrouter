@@ -101,14 +101,15 @@ test("synthesizeModels applies suffix, pin, tier, and adds presets", () => {
 		[{ slug: "my-preset", name: "My Preset", modelId: "deepseek/deepseek-v4.1-flash-1214:nitro" }],
 		config,
 	);
-	const main = models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-1214:nitro") as any;
+	const main = models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-1214") as any;
 	assert.ok(main);
 	assert.deepEqual(main.compat.openRouterRouting, {
 		order: ["fireworks/us"],
 	});
 	assert.equal(main.samplingParams.service_tier, "priority");
-	const free = models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-1214:free:nitro") as any;
+	const free = models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-1214:free") as any;
 	assert.ok(free);
+	assert.equal(models.some((m) => m.id.endsWith(":nitro")), false);
 	const preset = models.find((m) => m.id === "@preset/my-preset") as any;
 	assert.ok(preset);
 	assert.equal(preset.name, "My Preset");
@@ -139,7 +140,8 @@ test("reapplyStoredModels strips an old suffix and keeps presets unchanged", () 
 	};
 	const preset = { ...base, id: "@preset/one", name: "One" };
 	const models = reapplyStoredModels([old as any, preset as any], normalizeConfig({ defaultSuffix: ":floor" }));
-	assert.equal(models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-1214:floor") !== undefined, true);
+	assert.equal(models.find((m) => m.id === "deepseek/deepseek-v4.1-flash-1214") !== undefined, true);
+	assert.equal(models.some((m) => m.id.endsWith(":floor")), false);
 	assert.equal(models.find((m) => m.id === "@preset/one") !== undefined, true);
 	assert.equal((models[0] as any).compat.openRouterRouting, undefined);
 });

@@ -1,7 +1,7 @@
 /**
  * OpenRouter provider wrapper. The catalog that the wrapper returns carries
- * the routing suffix, provider pin, and service tier from settings. The base
- * provider still owns auth and request dispatch.
+ * the provider pin and service tier from settings. The suffix applies to the
+ * request payload. The base provider still owns auth and request dispatch.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -24,7 +24,6 @@ import {
 	parsePresetDetail,
 	parsePresetList,
 	reapplyStoredModels,
-	resolveRequestModel,
 	settingsPath,
 	synthesizeModels,
 	fetchDecisionModels,
@@ -238,18 +237,17 @@ export function createOpenRouterProvider(): Provider {
 			const visible = hideTargets(models as unknown as ProviderModelConfig[]);
 			return (base.filterAllModels ? base.filterAllModels!(visible as never, credential) : visible) as never;
 		},
-		stream: (model, context, options) => base.stream(resolveRequestModel(model) as never, context, options as never),
-		streamSimple: (model, context, options) =>
-			base.streamSimple(resolveRequestModel(model) as never, context, options),
+		stream: (model, context, options) => base.stream(model as never, context, options as never),
+		streamSimple: (model, context, options) => base.streamSimple(model as never, context, options),
 		fetchDeferred: base.fetchDeferred
 			? (model, handle, options) => base.fetchDeferred!(model as never, handle, options as never)
 			: undefined,
 		cancelDeferred: base.cancelDeferred ? (model, handle, options) => base.cancelDeferred!(model as never, handle, options as never) : undefined,
 		generateImages: base.generateImages
-			? (model, context, options) => base.generateImages!(resolveRequestModel(model) as never, context, options)
+			? (model, context, options) => base.generateImages!(model as never, context, options)
 			: undefined,
 		classify: base.classify
-			? (model, context, options) => base.classify!(resolveRequestModel(model) as never, context, options)
+			? (model, context, options) => base.classify!(model as never, context, options)
 			: undefined,
 		async refreshModels(context) {
 			const config = await loadConfig();

@@ -103,7 +103,6 @@ test("virtual preset targets resolve before the first refresh", async () => {
 	assert.equal(target.provider, "openrouter");
 	assert.equal(target.api, "openai-completions");
 	assert.equal(target.baseUrl, "https://openrouter.ai/api/v1");
-	assert.equal(target.requestModelId, "deepseek/deepseek-v4.1-flash-1214:nitro");
 	const visible = provider.filterModels?.(
 		models as never,
 		undefined as never,
@@ -153,7 +152,6 @@ test("virtual preset models take the live catalog size after a refresh", async (
 	assert.ok(updated);
 	const route = updated.route({ thinkingLevel: "high" });
 	assert.equal(route.model.id, "@pi-preset/fast");
-	assert.equal(route.model.requestModelId, "deepseek/deepseek-v4.1-flash-1214:floor");
 	assert.equal(route.model.provider, "openrouter");
 	assert.equal(route.model.api, "openai-completions");
 	assert.equal(route.model.baseUrl, "https://openrouter.ai/api/v1");
@@ -190,14 +188,13 @@ test("a superseded refresh leaves catalog state and virtual presets unchanged", 
 	assert.equal(ids.includes("stored/first"), true);
 	assert.equal(ids.includes("stored/second"), false);
 	const route = registered.get("@pi-preset/fast")?.route({ thinkingLevel: "high" });
-	assert.equal(route?.model.requestModelId, "deepseek/deepseek-v4.1-flash-1214:nitro");
 	assert.equal(route?.model.samplingParams.service_tier, "ultrafast");
 });
 
 test("virtual presets sync after the publish update finishes", async () => {
 	writeFileSync(
 		join(dir, "settings.json"),
-		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":nitro" } } } }),
+		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":nitro", serviceTier: "ultrafast" } } } }),
 	);
 	const presets = await import("../extensions/openrouter-tools/presets.ts");
 	const { createOpenRouterProvider } = await import("../extensions/openrouter-tools/catalog.ts");
@@ -210,28 +207,28 @@ test("virtual presets sync after the publish update finishes", async () => {
 		} as never,
 		[baseModel] as never,
 	);
-	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:nitro`);
+	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.samplingParams.service_tier, "ultrafast");
 	writeFileSync(
 		join(dir, "settings.json"),
-		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":floor" } } } }),
+		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":floor", serviceTier: "flex" } } } }),
 	);
 	const provider = createOpenRouterProvider();
 	let routeDuringUpdate: string | undefined;
 	await provider.refreshModels!(
 		refreshContext([baseModel], async (publication) => {
 			publication.update?.();
-			routeDuringUpdate = registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId;
+			routeDuringUpdate = registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.samplingParams.service_tier;
 			return true;
 		}),
 	);
-	assert.equal(routeDuringUpdate, `${baseModel.id}:nitro`);
-	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:floor`);
+	assert.equal(routeDuringUpdate, "ultrafast");
+	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.samplingParams.service_tier, "flex");
 });
 
 test("a stale refresh does not sync virtual presets after a newer publish", async () => {
 	writeFileSync(
 		join(dir, "settings.json"),
-		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":nitro" } } } }),
+		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":nitro", serviceTier: "ultrafast" } } } }),
 	);
 	const presets = await import("../extensions/openrouter-tools/presets.ts");
 	const { createOpenRouterProvider } = await import("../extensions/openrouter-tools/catalog.ts");
@@ -264,7 +261,7 @@ test("a stale refresh does not sync virtual presets after a newer publish", asyn
 	await staleUpdated;
 	writeFileSync(
 		join(dir, "settings.json"),
-		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":floor" } } } }),
+		JSON.stringify({ openrouter: { localPresets: { late: { model: baseModel.id, suffix: ":floor", serviceTier: "flex" } } } }),
 	);
 	await provider.refreshModels!(
 		refreshContext([baseModel], async (publication) => {
@@ -272,10 +269,10 @@ test("a stale refresh does not sync virtual presets after a newer publish", asyn
 			return true;
 		}),
 	);
-	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:floor`);
+	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.samplingParams.service_tier, "flex");
 	releaseStale();
 	await staleRefresh;
-	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.requestModelId, `${baseModel.id}:floor`);
+	assert.equal(registered.get("@pi-preset/late")?.route({ thinkingLevel: "high" }).model.samplingParams.service_tier, "flex");
 });
 
 test("bindVirtualPresets registers again on a new runtime", async () => {

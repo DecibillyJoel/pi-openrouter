@@ -98,3 +98,55 @@ test("session start keeps live preset metadata after the refresh", async () => {
 	assert.equal(entry.maxTokens, storedModel.maxTokens);
 	assert.deepEqual(entry.input, storedModel.input);
 });
+
+test("session start migrates an old suffixed model id", async () => {
+	const { default: extension } = await import("../extensions/openrouter-tools/index.ts");
+	let sessionStart: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
+	const setModels: unknown[] = [];
+	const canonicalModel = { id: storedModel.id, provider: "openrouter" };
+	extension({
+		registerTool: () => {},
+		registerProvider: () => {},
+		registerVirtualModel: () => {},
+		unregisterVirtualModel: () => {},
+		on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => {
+			if (event === "session_start") sessionStart = handler;
+		},
+		registerCommand: () => {},
+		setModel: async (model: unknown) => {
+			setModels.push(model);
+			return true;
+		},
+	} as never);
+	assert.ok(sessionStart);
+	const ctx = (entries: unknown[]) => ({
+		modelRegistry: {
+			refresh: async () => {},
+			find: (provider: string, modelId: string) =>
+				provider === "openrouter" && modelId === storedModel.id ? canonicalModel : undefined,
+		},
+		sessionManager: { getBranch: () => entries },
+		ui: { notify: () => {} },
+	});
+	await sessionStart(
+		{},
+		ctx([{ type: "model_change", provider: "openrouter", modelId: `${storedModel.id}:nitro` }]),
+	);
+	assert.deepEqual(setModels, [canonicalModel]);
+	setModels.length = 0;
+	await sessionStart({}, ctx([{ type: "model_change", provider: "openrouter", modelId: storedModel.id }]));
+	assert.deepEqual(setModels, []);
+	await sessionStart(
+		{},
+		ctx([
+			{ type: "model_change", provider: "openrouter", modelId: `${storedModel.id}:nitro` },
+			{ type: "model_change", provider: "openrouter", modelId: storedModel.id },
+		]),
+	);
+	assert.deepEqual(setModels, []);
+	await sessionStart(
+		{},
+		ctx([{ type: "model_change", provider: "openrouter", modelId: "other/missing:nitro" }]),
+	);
+	assert.deepEqual(setModels, []);
+});

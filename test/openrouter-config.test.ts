@@ -13,7 +13,6 @@ import {
 	isValidPresetName,
 	loadConfigSync,
 	LOCAL_PRESET_PROVIDER,
-	localPresetRequestModel,
 	localPresetTargets,
 	localPresetVirtualModels,
 	localPresetRouting,
@@ -27,11 +26,11 @@ import {
 	offlineModels,
 	parseRoutingFieldValue,
 	reapplyStoredModels,
-	resolveRequestModel,
 	saveConfig,
 	settingsPath,
 	resolveSuffix,
 	serviceTierFor,
+	requestModelId,
 	routingFor,
 	stripRoutingSuffixes,
 	strictToolsFor,
@@ -198,7 +197,7 @@ test("applyModelSettings sets model id, provider routing, and service tier", () 
 		samplingParams: { service_tier: "flex", top_p: 0.9 },
 	};
 	const next = applyModelSettings(source as any, config, new Set(["vendor/model"]));
-	assert.equal(next.id, "vendor/model:nitro");
+	assert.equal(next.id, "vendor/model");
 	assert.deepEqual((next as any).compat.openRouterRouting, {
 		order: ["fireworks/us"],
 		allow_fallbacks: false,
@@ -424,14 +423,14 @@ test("local resolution ignores target per-model overrides", () => {
 	const fast = config.localPresets.fast;
 	const plain = config.localPresets.plain;
 	const free = config.localPresets.free;
-	assert.equal(localPresetRequestModel(config, fast), "vendor/model:nitro");
 	assert.equal(localPresetTier(config, fast), "priority");
 	assert.deepEqual(localPresetRouting(config, fast), { sort: "throughput" });
-	assert.equal(localPresetRequestModel(config, plain), "vendor/model:floor");
 	assert.equal(localPresetTier(config, plain), "flex");
 	assert.deepEqual(localPresetRouting(config, plain), { sort: "price", zdr: true });
-	assert.equal(localPresetRequestModel(config, free), "vendor/model");
-	assert.equal(localPresetRequestModel(config, free, new Set(["vendor/model:free"])), "vendor/model:free");
+	assert.equal(requestModelId("@pi-preset/fast", config), "vendor/model:nitro");
+	assert.equal(requestModelId("@pi-preset/plain", config), "vendor/model:floor");
+	assert.equal(requestModelId("@pi-preset/free", config), "vendor/model");
+	assert.equal(requestModelId("@pi-preset/free", config, new Set(["vendor/model:free"])), "vendor/model:free");
 });
 
 test("localPresetVirtualModels maps each preset to a virtual model and a target", () => {
@@ -467,7 +466,6 @@ test("localPresetVirtualModels maps each preset to a virtual model and a target"
 	assert.equal(fast.provider, LOCAL_PRESET_PROVIDER);
 	assert.equal(fast.name, "@pi-preset/fast");
 	assert.equal(fast.target.id, "@pi-preset/fast");
-	assert.equal((fast.target as Record<string, any>).requestModelId, "vendor/model:nitro");
 	assert.equal(fast.contextWindow, 1000);
 	assert.equal(fast.thinkingLevels.includes("high"), true);
 	const fastTarget = fast.target as Record<string, any>;
@@ -476,11 +474,9 @@ test("localPresetVirtualModels maps each preset to a virtual model and a target"
 	assert.deepEqual(fastTarget.samplingParams, { top_p: 0.9, service_tier: "priority" });
 	const plain = virtuals.find((entry) => entry.id === "@pi-preset/plain")!;
 	assert.equal(plain.target.id, "@pi-preset/plain");
-	assert.equal((plain.target as Record<string, any>).requestModelId, "vendor/model");
 	assert.deepEqual((plain.target as Record<string, any>).compat.openRouterRouting, { sort: "price", zdr: true });
 	const missing = virtuals.find((entry) => entry.id === "@pi-preset/missing")!;
 	assert.equal(missing.target.id, "@pi-preset/missing");
-	assert.equal((missing.target as Record<string, any>).requestModelId, "vendor/absent");
 	assert.equal((missing.target as Record<string, any>).provider, "openrouter");
 	assert.equal((missing.target as Record<string, any>).api, "openai-completions");
 	assert.equal((missing.target as Record<string, any>).baseUrl, BASE_URL);
@@ -509,7 +505,6 @@ test("stored merges skip local presets and reapply leaves them unchanged", () =>
 	const preset = {
 		id: "@pi-preset/fast",
 		name: "@pi-preset/fast",
-		requestModelId: "vendor/model:nitro",
 	} as never;
 	assert.deepEqual(mergeStoredChatModels([], [preset]), []);
 	assert.deepEqual(reapplyStoredModels([preset], normalizeConfig({ defaultSuffix: ":nitro" })), [preset]);
@@ -651,16 +646,54 @@ test("syncLocalPresetPatterns preserves wildcard patterns for unknown presets", 
 	]);
 });
 
-test("resolveRequestModel rewrites local preset ids", () => {
-	const preset = { id: "@pi-preset/fast", name: "@pi-preset/fast", requestModelId: "vendor/model:nitro" };
-	const resolved = resolveRequestModel(preset) as Record<string, any>;
-	assert.equal(resolved.id, "vendor/model:nitro");
-	assert.equal(resolved.requestModelId, "vendor/model:nitro");
-	assert.notEqual(resolved, preset);
-	const plain = { id: "vendor/model", name: "Vendor" };
-	assert.equal(resolveRequestModel(plain), plain);
-	const broken = { id: "@pi-preset/fast", name: "@pi-preset/fast" };
-	assert.equal(resolveRequestModel(broken), broken);
+test("requestModelId appends the default suffix", () => {
+	const config = normalizeConfig({ defaultSuffix: ":nitro" });
+	assert.equal(requestModelId("vendor/model", config), "vendor/model:nitro");
+});
+
+test("requestModelId prefers a per-model suffix", () => {
+	const config = normalizeConfig({
+		defaultSuffix: ":nitro",
+		modelSuffixes: { "vendor/model": ":floor" },
+	});
+	assert.equal(requestModelId("vendor/model", config), "vendor/model:floor");
+});
+
+test("requestModelId applies :free only when the catalog lists the free variant", () => {
+	const config = normalizeConfig({
+		defaultSuffix: ":free",
+		localPresets: { auto: { model: "vendor/model" } },
+	});
+	assert.equal(requestModelId("vendor/model", config), "vendor/model");
+	assert.equal(requestModelId("vendor/model", config, new Set(["vendor/model:free"])), "vendor/model:free");
+	assert.equal(requestModelId("@pi-preset/auto", config), "vendor/model");
+	assert.equal(
+		requestModelId("@pi-preset/auto", config, new Set(["vendor/model:free"])),
+		"vendor/model:free",
+	);
+});
+
+test("requestModelId uses the preset suffix before the global suffix", () => {
+	const config = normalizeConfig({
+		defaultSuffix: ":nitro",
+		modelSuffixes: { "vendor/model": ":floor" },
+		localPresets: {
+			fast: { model: "vendor/model", suffix: ":exacto" },
+			plain: { model: "vendor/model" },
+		},
+	});
+	assert.equal(requestModelId("@pi-preset/fast", config), "vendor/model:exacto");
+	assert.equal(requestModelId("@pi-preset/plain", config), "vendor/model:nitro");
+});
+
+test("requestModelId leaves a remote preset unchanged", () => {
+	const config = normalizeConfig({ defaultSuffix: ":nitro" });
+	assert.equal(requestModelId("@preset/remote", config), "@preset/remote");
+});
+
+test("requestModelId replaces a routing suffix with the current suffix", () => {
+	const config = normalizeConfig({ defaultSuffix: ":nitro" });
+	assert.equal(requestModelId("vendor/model:floor", config), "vendor/model:nitro");
 });
 
 test("normalizeConfig keeps strict tool values at all three levels", () => {

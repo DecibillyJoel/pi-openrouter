@@ -62,7 +62,7 @@ The extension wraps the built-in `openrouter` provider. It applies the `openrout
 
 | Key | Meaning |
 | --- | --- |
-| `defaultSuffix` | Suffix appended to every OpenRouter model id. Empty by default. |
+| `defaultSuffix` | Suffix for every OpenRouter request model id. Empty by default. |
 | `modelSuffixes` | Suffix for one model. |
 | `serviceTier` | Service tier for every OpenRouter request. One of `auto`, `default`, `flex`, `priority`, `ultrafast`. Default `auto`. |
 | `modelServiceTiers` | Service tier for one model. |
@@ -78,6 +78,8 @@ The extension wraps the built-in `openrouter` provider. It applies the `openrout
 | `:exacto` | OpenRouter prefers providers with strong tool-call quality. |
 | `:free` | Uses the free variant. The suffix applies only when the catalog lists the free variant. |
 | `:online` | The extension strips the suffix from a model id. |
+
+The model list and the session keep the canonical model id. The extension appends the suffix to the request payload only. A suffix change applies to the next request in an existing session. The user does not select the model again.
 
 | Field | Value | Example |
 | --- | --- | --- |
@@ -115,7 +117,7 @@ A tier other than `auto` sets `samplingParams.service_tier`. The `auto` tier rem
 
 Each change saves the settings and refreshes the OpenRouter catalog. Without a UI, the command prints a summary.
 
-On session start, the extension rewrites each `openrouter/<model>` entry in `enabledModels` to `openrouter/<model>{,:*}`. It skips `@preset/` and `@pi-preset/` ids and patterns with `{`.
+On session start, the extension rewrites each `openrouter/<model>` entry in `enabledModels` to `openrouter/<model>{,:*}`. It skips `@preset/` and `@pi-preset/` ids and patterns with `{`. On session start, the extension also reads the newest `model_change` entry. For an `openrouter` model with a routing suffix, it strips the suffix and selects the canonical model when the registry finds it.
 
 ## Local presets
 
@@ -149,7 +151,7 @@ A preset name is non-empty and contains no whitespace and no `/`. The target pic
 
 The `Local presets (<count>)` menu row creates, edits and removes presets. On save, the extension adds the pattern `openrouter-presets/@pi-preset/<name>{,:*}` to `enabledModels` for each new name. It also rewrites an earlier `openrouter/@pi-preset/<name>` pattern to the new provider. On removal, the extension removes the exact base pattern and the exact braced pattern for that name. The extension keeps a pattern that contains glob characters.
 
-The extension registers one virtual model for each preset on load, after each catalog refresh, after each settings refresh and on session start. The virtual model routes to a hidden target entry on the `openrouter` provider. That target entry carries the preset suffix, service tier, routing fields and strict tool value, and the picker hides it. The context window, max tokens, input kinds and thinking levels come from the target entry in the live catalog. The extension registers the virtual model again when those values change, and skips the registration when they stay the same. The model list and the session records keep the `@pi-preset/<name>` id, so a resumed session restores the preset itself. A session that recorded the old `openrouter/@pi-preset/<name>` id warns once on resume and falls back to the default model.
+The extension registers one virtual model for each preset on load, after each catalog refresh, after each settings refresh and on session start. The virtual model routes to a hidden target entry on the `openrouter` provider. That target entry carries the preset service tier, routing fields and strict tool value, and the picker hides it. The preset suffix applies to the request payload. The context window, max tokens, input kinds and thinking levels come from the target entry in the live catalog. The extension registers the virtual model again when those values change, and skips the registration when they stay the same. The model list and the session keep the canonical `@pi-preset/<name>` id, so a resumed session restores the preset itself. A session that recorded the old `openrouter/@pi-preset/<name>` id warns once on resume and falls back to the default model.
 
 ## Strict tools
 

@@ -446,11 +446,11 @@ test("an /openrouter save syncs virtual presets after the refresh finishes", asy
 			JSON.stringify({ openrouter: { localPresets: { fast: { model: "vendor/model" } } } }),
 		);
 		const registered = new Map<string, Record<string, any>>();
-		const ctx: any = makeUiCtx(["Default suffix: (none)", ":nitro", "Done"], []);
+		const ctx: any = makeUiCtx(["Service tier: auto", "priority", "Done"], []);
 		ctx.hasUI = true;
 		let routeDuringRefresh: string | undefined;
 		ctx.modelRegistry.refresh = async () => {
-			routeDuringRefresh = registered.get("@pi-preset/fast")?.route({ thinkingLevel: "high" }).model.requestModelId;
+			routeDuringRefresh = registered.get("@pi-preset/fast")?.route({ thinkingLevel: "high" }).model.samplingParams?.service_tier;
 			return { errors: new Map() };
 		};
 		const { default: register } = await import("../extensions/openrouter-tools/index.ts");
@@ -466,10 +466,10 @@ test("an /openrouter save syncs virtual presets after the refresh finishes", asy
 			on: () => {},
 		} as any);
 		await commands.openrouter.handler("", ctx);
-		assert.equal(routeDuringRefresh, "vendor/model");
+		assert.equal(routeDuringRefresh, undefined);
 		assert.equal(
-			registered.get("@pi-preset/fast")?.route({ thinkingLevel: "high" }).model.requestModelId,
-			"vendor/model:nitro",
+			registered.get("@pi-preset/fast")?.route({ thinkingLevel: "high" }).model.samplingParams?.service_tier,
+			"priority",
 		);
 	} finally {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;

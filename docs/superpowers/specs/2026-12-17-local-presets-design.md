@@ -105,3 +105,7 @@ The row opens a list with Add, Edit, Remove, and Back.
 
 `selectCanonicalModel()` skips both `@preset/` and `@pi-preset/` ids.
 A local preset cannot target a remote preset or another local preset.
+
+## Note
+
+A later change replaces the `requestModelId` field and the provider wrapper rewrite. See `2026-12-19-pi-environment-design.md`, Part 4. The model list and the session keep the canonical id. The suffix applies to the request payload.
