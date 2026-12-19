@@ -239,6 +239,20 @@ test("sortEndpoints orders by throughput, latency and price", () => {
 	assert.equal(byPrice.at(-1), "fireworks/ultrafast");
 });
 
+test("sortEndpoints keeps the endpoint order when sort is unset", () => {
+	const endpoints = parseEndpoints(PAYLOAD);
+	assert.deepEqual(
+		sortEndpoints(endpoints, {}).map((item: any) => item.tag),
+		endpoints.map((item: any) => item.tag),
+	);
+	const ordered = sortEndpoints(endpoints, { order: ["slow/endpoint", "digitalocean"] }).map(
+		(item: any) => item.tag,
+	);
+	assert.equal(ordered[0], "slow/endpoint");
+	assert.equal(ordered[1], "digitalocean");
+	assert.equal(ordered[2], "modal/fast");
+});
+
 test("sortEndpoints honors configured order, performance thresholds and slow endpoints move last", () => {
 	const endpoints = parseEndpoints(PAYLOAD).filter((item: any) => item.status >= 0);
 	const ordered = sortEndpoints(endpoints, { sort: "throughput", order: ["fireworks/flex", "digitalocean"] }).map(

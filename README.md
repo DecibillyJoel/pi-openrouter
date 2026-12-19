@@ -141,7 +141,7 @@ OpenRouter sticky routing keys on `session_id`. The pi-ai request builder sends 
 
 ## Reroute and auto reroute
 
-The extension reads the OpenRouter endpoint list for the selected model. It removes endpoints that the routing settings exclude, then sorts the rest with the configured `sort` field. `/reroute` shows the top 10:
+The extension reads the OpenRouter endpoint list for the selected model. It removes endpoints that the routing settings exclude, then sorts the rest with the configured `sort` field. When `sort` is unset, it keeps the endpoint order from OpenRouter. `/reroute` shows the top 10:
 
 - Provider name and endpoint tag.
 - Input, output and cache-read price per million tokens.

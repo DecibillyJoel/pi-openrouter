@@ -310,10 +310,13 @@ export function sortEndpoints(
 		if (sort === "price") {
 			return a.pricing.prompt - b.pricing.prompt || a.tag.localeCompare(b.tag);
 		}
-		if (a.throughputP50 === null && b.throughputP50 === null) return a.tag.localeCompare(b.tag);
-		if (a.throughputP50 === null) return 1;
-		if (b.throughputP50 === null) return -1;
-		return b.throughputP50 - a.throughputP50 || a.tag.localeCompare(b.tag);
+		if (sort === "throughput") {
+			if (a.throughputP50 === null && b.throughputP50 === null) return a.tag.localeCompare(b.tag);
+			if (a.throughputP50 === null) return 1;
+			if (b.throughputP50 === null) return -1;
+			return b.throughputP50 - a.throughputP50 || a.tag.localeCompare(b.tag);
+		}
+		return 0;
 	};
 	return [...endpoints].sort((a, b) => {
 		const order = orderRank(a, routing) - orderRank(b, routing);
