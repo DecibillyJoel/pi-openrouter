@@ -41,6 +41,7 @@ export interface EndpointInfo {
 	uptimeLast30m: number | null;
 	latencyP50: number | null;
 	throughputP50: number | null;
+	requestCount: number | null;
 	latencyPercentiles: Percentiles;
 	throughputPercentiles: Percentiles;
 	contextLength: number;
@@ -111,8 +112,11 @@ export function parseEndpoints(payload: unknown): EndpointInfo[] {
 		const parameters = Array.isArray(raw.supported_parameters)
 			? raw.supported_parameters.filter((item): item is string => typeof item === "string")
 			: [];
-		const latency = parsePercentiles(raw.latency_last_30m);
-		const throughput = parsePercentiles(raw.throughput_last_30m);
+		const workload = isRecord(raw.perf_last_30m_by_workload) && isRecord(raw.perf_last_30m_by_workload.text_generation)
+			? raw.perf_last_30m_by_workload.text_generation
+			: {};
+		const latency = parsePercentiles(raw.latency_last_30m ?? workload.latency);
+		const throughput = parsePercentiles(raw.throughput_last_30m ?? workload.throughput);
 		result.push({
 			providerName: typeof raw.provider_name === "string" && raw.provider_name.trim() ? raw.provider_name : tag,
 			tag,
@@ -121,6 +125,7 @@ export function parseEndpoints(payload: unknown): EndpointInfo[] {
 			uptimeLast30m: nullableNumber(raw.uptime_last_30m),
 			latencyP50: latency.p50,
 			throughputP50: throughput.p50,
+			requestCount: nullableNumber(workload.request_count),
 			latencyPercentiles: latency,
 			throughputPercentiles: throughput,
 			contextLength: nullableNumber(raw.context_length) ?? 0,
@@ -333,10 +338,18 @@ function preferredRank(endpoint: EndpointInfo, routing: RoutingConfig): number {
 		: 1;
 }
 
-const BALANCED_CACHE_WEIGHT = 0.9;
-const BALANCED_PROMPT_WEIGHT = 0.05;
-const BALANCED_COMPLETION_WEIGHT = 0.05;
-const BALANCED_LATENCY_WEIGHT = 0.000006;
+const BALANCED_CACHE_WEIGHT = 1.898547;
+const BALANCED_PROMPT_WEIGHT = 0.12448;
+const BALANCED_COMPLETION_WEIGHT = 0.282764;
+const BALANCED_PRICE_POWER = 1.036763;
+const BALANCED_RELATIVE_LATENCY_WEIGHT = 0.085003;
+const BALANCED_SPEED_WEIGHT = 0.32142;
+const BALANCED_SPEED_POWER = 1.81637;
+const BALANCED_REQUEST_WEIGHT = 0.177386;
+const BALANCED_REQUEST_CAP = 10;
+const BALANCED_MISSING_REQUEST_PENALTY = 0.324235;
+const BALANCED_MISSING_UPTIME_PENALTY = 0.038339;
+const BALANCED_PRIORITY_PENALTY = 0.157714;
 
 function median(values: readonly number[]): number | undefined {
 	const sorted = values.filter((value) => Number.isFinite(value)).sort((a, b) => a - b);
@@ -347,26 +360,42 @@ function median(values: readonly number[]): number | undefined {
 		: (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function balancedPrice(endpoint: EndpointInfo): number {
-	return (
-		BALANCED_CACHE_WEIGHT * endpoint.pricing.cacheRead +
-		BALANCED_PROMPT_WEIGHT * endpoint.pricing.prompt +
-		BALANCED_COMPLETION_WEIGHT * endpoint.pricing.completion
-	);
+interface BalancedMedians {
+	price: number;
+	latency: number;
+	throughput: number;
+	requests: number;
 }
 
-function balancedSpeedCost(endpoints: readonly EndpointInfo[]): number {
-	const medianPrice = median(endpoints.map(balancedPrice));
-	const medianThroughput = median(
+function balancedPrice(endpoint: EndpointInfo): number {
+	const base =
+		BALANCED_CACHE_WEIGHT * endpoint.pricing.cacheRead +
+		BALANCED_PROMPT_WEIGHT * endpoint.pricing.prompt +
+		BALANCED_COMPLETION_WEIGHT * endpoint.pricing.completion;
+	return Math.max(0, base) ** BALANCED_PRICE_POWER;
+}
+
+function balancedMedians(endpoints: readonly EndpointInfo[]): BalancedMedians {
+	const price = median(endpoints.map(balancedPrice)) ?? 0;
+	const latency = median(
+		endpoints
+			.map((endpoint) => endpoint.latencyP50)
+			.filter((value): value is number => value !== null && value > 0),
+	) ?? 1;
+	const throughput = median(
 		endpoints
 			.map((endpoint) => endpoint.throughputP50)
 			.filter((value): value is number => value !== null && value > 0),
-	);
-	if (medianPrice === undefined || medianThroughput === undefined) return 0;
-	return medianPrice * medianThroughput;
+	) ?? 1;
+	const requests = median(
+		endpoints
+			.map((endpoint) => endpoint.requestCount)
+			.filter((value): value is number => value !== null && value > 0),
+	) ?? 1;
+	return { price, latency, throughput, requests };
 }
 
-function balancedScore(endpoint: EndpointInfo, speedCost: number): number {
+function balancedScore(endpoint: EndpointInfo, medians: BalancedMedians): number {
 	if (
 		endpoint.latencyP50 === null ||
 		endpoint.throughputP50 === null ||
@@ -374,11 +403,18 @@ function balancedScore(endpoint: EndpointInfo, speedCost: number): number {
 	) {
 		return Number.POSITIVE_INFINITY;
 	}
-	return (
-		balancedPrice(endpoint) +
-		endpoint.latencyP50 * BALANCED_LATENCY_WEIGHT +
-		speedCost / endpoint.throughputP50
-	);
+	let score = balancedPrice(endpoint);
+	score += BALANCED_RELATIVE_LATENCY_WEIGHT * medians.price * (endpoint.latencyP50 / medians.latency);
+	score += BALANCED_SPEED_WEIGHT * medians.price * ((medians.throughput / endpoint.throughputP50) ** BALANCED_SPEED_POWER);
+	if (endpointTier(endpoint) === "priority") score += BALANCED_PRIORITY_PENALTY * medians.price;
+	if (endpoint.requestCount !== null && endpoint.requestCount > 0) {
+		const ratio = endpoint.requestCount / medians.requests;
+		score -= BALANCED_REQUEST_WEIGHT * medians.price * Math.min(Math.log(ratio), Math.log(BALANCED_REQUEST_CAP));
+	} else {
+		score += BALANCED_MISSING_REQUEST_PENALTY * medians.price;
+	}
+	if (endpoint.uptimeLast30m === null) score += BALANCED_MISSING_UPTIME_PENALTY * medians.price;
+	return score;
 }
 
 function compareScores(left: number, right: number): number {
@@ -397,7 +433,7 @@ export function sortEndpoints(
 		? { sort: sortOrRouting }
 		: sortOrRouting;
 	const sort = routing.sort;
-	const speedCost = sort === "balanced" ? balancedSpeedCost(endpoints) : 0;
+	const medians = sort === "balanced" ? balancedMedians(endpoints) : undefined;
 	const compare = (a: EndpointInfo, b: EndpointInfo): number => {
 		if (sort === "latency") {
 			if (a.latencyP50 === null && b.latencyP50 === null) return a.tag.localeCompare(b.tag);
@@ -414,8 +450,8 @@ export function sortEndpoints(
 			if (b.throughputP50 === null) return -1;
 			return b.throughputP50 - a.throughputP50 || a.tag.localeCompare(b.tag);
 		}
-		if (sort === "balanced") {
-			const result = compareScores(balancedScore(a, speedCost), balancedScore(b, speedCost));
+		if (sort === "balanced" && medians) {
+			const result = compareScores(balancedScore(a, medians), balancedScore(b, medians));
 			return result !== 0 ? result : a.tag.localeCompare(b.tag);
 		}
 		return 0;

@@ -160,7 +160,14 @@ Filters:
 - `order` ranks the listed endpoints first.
 - `preferred_min_throughput` and `preferred_max_latency` move endpoints that meet the thresholds ahead of endpoints that do not. All specified percentiles must pass. `preferred_max_latency` uses seconds, and the endpoint latency is divided by 1000 from milliseconds.
 
-The `balanced` score is arithmetic from the endpoint fields. The score is `0.9 * cacheRead + 0.05 * prompt + 0.05 * completion + 0.000006 * latencyP50 + medianPrice * medianThroughput / throughputP50`. The median values come from the eligible endpoints. Lower scores win. An endpoint without latency or throughput data goes last.
+The `balanced` score is arithmetic from the endpoint fields. It uses the eligible endpoint medians:
+
+- `price = (1.898547 * cacheRead + 0.12448 * prompt + 0.282764 * completion) ^ 1.036763`
+- `score = price + 0.085003 * medianPrice * (latencyP50 / medianLatency) + 0.32142 * medianPrice * ((medianThroughput / throughputP50) ^ 1.81637)`
+- When `requestCount` is positive, subtract `0.177386 * medianPrice * min(log(requestCount / medianRequests), log(10))`. When `requestCount` is missing, add `0.324235 * medianPrice`.
+- When the endpoint service tier is `priority`, add `0.157714 * medianPrice`. When 30-minute uptime is missing, add `0.038339 * medianPrice`.
+
+Lower scores win. An endpoint without latency or throughput data goes last. The request count comes from `perf_last_30m_by_workload.text_generation.request_count` in the endpoints payload.
 
 `autoReroute` defaults to `true`. When it is on, the extension pins the top endpoint on session load or reload, and on `/unstick`, only when a sort is configured or implied by the suffix. When no sort can be inferred, it rotates the key and clears the pin without choosing a provider. A reload with `autoReroute` on replaces an earlier manual pin. When `/unstick` runs with `autoReroute` off, it rotates the key and clears the provider pin. An endpoint fetch failure keeps the current routing and shows a warning.
 

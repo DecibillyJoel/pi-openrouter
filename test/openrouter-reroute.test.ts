@@ -156,9 +156,38 @@ test("parseEndpoints converts prices to per-million and reads p50 metrics", () =
 	assert.equal(modal.uptimeLast30m, 100);
 	assert.equal(modal.serviceTier, "priority");
 	assert.equal(modal.status, 0);
+	assert.equal(modal.requestCount, null);
 	const slow = endpoints.find((item: any) => item.tag === "slow/endpoint");
 	assert.equal(slow.latencyP50, null);
 	assert.equal(slow.throughputP50, null);
+});
+
+test("parseEndpoints reads the text generation request count and workload metrics", () => {
+	const endpoints = parseEndpoints({
+		data: {
+			endpoints: [
+				endpoint({
+					tag: "stats/request",
+					latency_last_30m: null,
+					throughput_last_30m: null,
+					perf_last_30m_by_workload: {
+						text_generation: {
+							latency: { p50: 320 },
+							throughput: { p50: 210 },
+							request_count: 12345,
+						},
+					},
+				}),
+				endpoint({ tag: "stats/none" }),
+			],
+		},
+	});
+	const stats = endpoints.find((item: any) => item.tag === "stats/request");
+	assert.equal(stats.requestCount, 12345);
+	assert.equal(stats.latencyP50, 320);
+	assert.equal(stats.throughputP50, 210);
+	const none = endpoints.find((item: any) => item.tag === "stats/none");
+	assert.equal(none.requestCount, null);
 });
 
 test("resolveRouteTarget infers sort from the effective suffix when sort is unset", () => {
@@ -311,6 +340,24 @@ test("sortEndpoints balanced ranks endpoints by the arithmetic routing score", (
 		"balanced",
 	).map((item: any) => item.tag);
 	assert.deepEqual(sorted, ["fast/expensive", "cheap/slow", "missing/metrics"]);
+});
+
+test("sortEndpoints balanced prefers endpoints with more requests and penalizes missing requests", () => {
+	const base = {
+		service_tier: null,
+		latency_last_30m: { p50: 400 },
+		throughput_last_30m: { p50: 200 },
+		pricing: { prompt: "0.0000001", completion: "0.0000004", input_cache_read: "0.00000002", request: "0" },
+	};
+	const busy = endpoint({ ...base, tag: "busy/endpoint", perf_last_30m_by_workload: { text_generation: { request_count: 1000 } } });
+	const quiet = endpoint({ ...base, tag: "quiet/endpoint", perf_last_30m_by_workload: { text_generation: { request_count: 10 } } });
+	const missing = endpoint({ ...base, tag: "missing/endpoint" });
+	const sorted = sortEndpoints(
+		parseEndpoints({ data: { endpoints: [missing, quiet, busy] } }),
+		"balanced",
+	).map((item: any) => item.tag);
+	assert.equal(sorted[0], "busy/endpoint");
+	assert.equal(sorted.at(-1), "quiet/endpoint");
 });
 
 test("sortEndpoints keeps the endpoint order when sort is unset", () => {
