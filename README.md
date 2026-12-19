@@ -18,6 +18,7 @@ With this package you can:
 - Turn strict tool schemas off, globally, for one model or for one local preset.
 - Use the OpenRouter presets on your account as models.
 - Call any OpenRouter REST route from a tool.
+- Rotate the OpenRouter sticky routing key for a session with `/unstick`.
 
 ## Install
 
@@ -29,9 +30,10 @@ pi loads the entry point declared under the `pi` key in `package.json`: `extensi
 
 ## Use
 
-The extension adds one command and one tool:
+The extension adds two commands and one tool:
 
 - `/openrouter` opens the menu to configure OpenRouter suffixes, service tiers, provider routing, strict tools, and local presets.
+- `/unstick` rotates the OpenRouter sticky routing key for this session.
 - `openrouter_request` calls any route under `https://openrouter.ai/api/v1`.
 
 ## Configuration
@@ -118,6 +120,20 @@ A tier other than `auto` sets `samplingParams.service_tier`. The `auto` tier rem
 Each change saves the settings and refreshes the OpenRouter catalog. Without a UI, the command prints a summary.
 
 On session start, the extension rewrites each `openrouter/<model>` entry in `enabledModels` to `openrouter/<model>{,:*}`. It skips `@preset/` and `@pi-preset/` ids and patterns with `{`. On session start, the extension also reads the newest `model_change` entry. For an `openrouter` model with a routing suffix, it strips the suffix and selects the canonical model when the registry finds it.
+
+## Unstick sticky routing
+
+OpenRouter sticky routing keys on `session_id`. The pi-ai request builder sends the session id as the `x-session-id` header. Sticky routing keeps requests on the same provider endpoint, and it takes priority over `provider.sort`.
+
+`/unstick` rotates the sticky key for the rest of the session. The extension:
+
+- Appends one `custom` session entry with customType `pi-openrouter-sticky` and data `{ "generation": n }`.
+- Reads the newest sticky entry on the active branch. Generation 0 keeps the original session id.
+- Sets the `x-session-id` header to `<sessionId>-u<n>` on every later request. Generation 0 adds no header override.
+- Keeps the rotated key across a session reload.
+- Caps the key at 256 characters, the OpenRouter `session_id` limit.
+
+`/unstick` changes no settings file and no request payload. The next request lets OpenRouter choose a provider with the configured routing fields. The route can still select the same provider. OpenRouter Logs group the requests under the new `session_id`. The warm cache on the old provider is not used.
 
 ## Local presets
 

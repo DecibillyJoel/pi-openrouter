@@ -29,6 +29,7 @@ import {
 } from "./config.js";
 import { requestJson } from "./http.js";
 import { bindVirtualPresets, syncVirtualPresets } from "./presets.js";
+import { StickyEntryType, applyStickyHeader, readStickyGeneration, stickyKey } from "./unstick.js";
 import {
 	editLocalPresets,
 	editRouting,
@@ -137,6 +138,28 @@ export default function (pi: ExtensionAPI) {
 		} catch {
 			// Anchoring is best effort. The next settings save anchors the patterns.
 		}
+	});
+
+	pi.on("before_provider_headers", async (event, ctx) => {
+		const generation = readStickyGeneration(ctx.sessionManager?.getBranch?.() ?? []);
+		if (generation <= 0) return;
+		const sessionId = ctx.sessionManager?.getSessionId?.();
+		if (!sessionId) return;
+		const provider = ctx.model?.provider;
+		const allowAdd = provider === PROVIDER || provider === LOCAL_PRESET_PROVIDER;
+		applyStickyHeader(event.headers, stickyKey(sessionId, generation), allowAdd);
+	});
+
+	pi.registerCommand("unstick", {
+		description: "Rotate the OpenRouter sticky routing key for this session so the next request picks a fresh provider",
+		handler: async (_args, ctx) => {
+			const generation = readStickyGeneration(ctx.sessionManager?.getBranch?.() ?? []) + 1;
+			pi.appendEntry(StickyEntryType, { generation });
+			ctx.ui.notify(
+				`OpenRouter sticky key rotated to -u${generation}. The next request picks a fresh provider.`,
+				"info",
+			);
+		},
 	});
 
 	pi.registerCommand("openrouter", {
