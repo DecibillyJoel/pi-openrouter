@@ -1,6 +1,6 @@
 {
   "name": "pi-openrouter",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "description": "OpenRouter provider wrapper for pi: per-model routing suffixes, service tiers, provider pins, presets, the /openrouter menu, and the openrouter_request tool.",
   "type": "module",
