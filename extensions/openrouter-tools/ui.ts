@@ -19,6 +19,7 @@ import {
 	BASE_URL,
 	DATA_COLLECTION_VALUES,
 	DEFAULT_SORT_TOKENS,
+	DEFAULT_SPEED_WEIGHT,
 	LOCAL_PRESET_PREFIX,
 	MAX_PRICE_KEYS,
 	METRIC_PERCENTILE_VALUES,
@@ -528,7 +529,20 @@ async function editSortField(
 			ctx.ui.notify("sort: invalid tokens per message", "warning");
 			return { action: "cancel" };
 		}
-		return { action: "set", value: `${choice}:${tokens}` };
+		if (choice !== "speedy-efficiency") return { action: "set", value: `${choice}:${tokens}` };
+		const defaultWeight = currentLocal?.speedWeight ?? DEFAULT_SPEED_WEIGHT;
+		const weightInput = await ctx.ui.input(
+			`speed weight 0 to 1 (default ${defaultWeight})`,
+			String(defaultWeight),
+		);
+		if (weightInput === undefined) return { action: "cancel" };
+		const weightTrimmed = weightInput.trim();
+		const speedWeight = weightTrimmed === "" ? DEFAULT_SPEED_WEIGHT : Number(weightTrimmed);
+		if (!Number.isFinite(speedWeight) || speedWeight < 0 || speedWeight > 1) {
+			ctx.ui.notify("sort: invalid speed weight", "warning");
+			return { action: "cancel" };
+		}
+		return { action: "set", value: `${choice}:${tokens}:${speedWeight}` };
 	}
 	const parsed = parseRoutingFieldValue("sort", choice);
 	if (parsed === undefined) {

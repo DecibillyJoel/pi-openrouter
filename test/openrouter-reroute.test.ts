@@ -440,6 +440,18 @@ test("sortEndpoints speedy-efficiency blends speed and efficiency", () => {
 		sortEndpoints(endpoints, "speedy-efficiency:700").map((item: any) => item.tag),
 		["balanced/endpoint", "fast/expensive", "cheap/slow", "missing/metrics"],
 	);
+	assert.deepEqual(
+		sortEndpoints(endpoints, "speedy-efficiency:700:0.5").map((item: any) => item.tag),
+		sortEndpoints(endpoints, "speedy-efficiency:700").map((item: any) => item.tag),
+	);
+	assert.deepEqual(
+		sortEndpoints(endpoints, "speedy-efficiency:700:1").map((item: any) => item.tag),
+		sortEndpoints(endpoints, "speed:700").map((item: any) => item.tag),
+	);
+	assert.deepEqual(
+		sortEndpoints(endpoints, "speedy-efficiency:700:0").map((item: any) => item.tag),
+		sortEndpoints(endpoints, "efficiency:700").map((item: any) => item.tag),
+	);
 	assert.equal(sortEndpoints(endpoints, "speed:700")[0].tag, "fast/expensive");
 	assert.equal(sortEndpoints(endpoints, "efficiency:700")[0].tag, "cheap/slow");
 });

@@ -97,21 +97,34 @@ export type RoutingField = (typeof ROUTING_FIELDS)[number];
 export const DATA_COLLECTION_VALUES = ["allow", "deny"] as const;
 export const SORT_VALUES = ["price", "throughput", "latency", "balanced", "speed", "efficiency", "speedy-efficiency"] as const;
 export const DEFAULT_SORT_TOKENS = 700;
+export const DEFAULT_SPEED_WEIGHT = 0.5;
 export type LocalSortKind = "speed" | "efficiency" | "speedy-efficiency";
 export type SortValue =
 	| (typeof SORT_VALUES)[number]
 	| `speed:${number}`
 	| `efficiency:${number}`
-	| `speedy-efficiency:${number}`;
+	| `speedy-efficiency:${number}:${number}`;
 
-/** Split a local sort value into its kind and tokens per message. */
-export function parseLocalSort(value: string | undefined): { kind: LocalSortKind; tokens: number } | undefined {
+/** Split a local sort value into its kind, tokens per message, and speed weight. */
+export function parseLocalSort(
+	value: string | undefined,
+): { kind: LocalSortKind; tokens: number; speedWeight: number } | undefined {
 	if (typeof value !== "string") return undefined;
-	const match = value.trim().toLowerCase().match(/^(speedy-efficiency|speed|efficiency)(?::(\d+))?$/);
-	if (!match) return undefined;
-	const tokens = match[2] === undefined ? DEFAULT_SORT_TOKENS : Number(match[2]);
+	const parts = value.trim().toLowerCase().split(":");
+	if (parts.length > 3) return undefined;
+	const kind = parts[0];
+	if (kind !== "speed" && kind !== "efficiency" && kind !== "speedy-efficiency") return undefined;
+	if (kind !== "speedy-efficiency" && parts.length > 2) return undefined;
+	if (parts[1] !== undefined && !/^\d+$/.test(parts[1])) return undefined;
+	const tokens = parts[1] === undefined ? DEFAULT_SORT_TOKENS : Number(parts[1]);
 	if (!Number.isSafeInteger(tokens) || tokens <= 0) return undefined;
-	return { kind: match[1] as LocalSortKind, tokens };
+	let speedWeight = DEFAULT_SPEED_WEIGHT;
+	if (parts[2] !== undefined) {
+		if (!/^\d*\.?\d+$/.test(parts[2])) return undefined;
+		speedWeight = Number(parts[2]);
+		if (!Number.isFinite(speedWeight) || speedWeight < 0 || speedWeight > 1) return undefined;
+	}
+	return { kind, tokens, speedWeight };
 }
 
 /** Return true when a sort value is local to the extension and not sent to OpenRouter. */
@@ -216,7 +229,11 @@ export function normalizeRoutingValue(field: RoutingField, value: unknown): Rout
 			if (typeof value !== "string") return undefined;
 			const normalized = value.trim().toLowerCase();
 			const local = parseLocalSort(normalized);
-			if (local) return `${local.kind}:${local.tokens}`;
+			if (local) {
+				return local.kind === "speedy-efficiency"
+					? `${local.kind}:${local.tokens}:${local.speedWeight}`
+					: `${local.kind}:${local.tokens}`;
+			}
 			return SORT_VALUES.includes(normalized as (typeof SORT_VALUES)[number]) ? normalized : undefined;
 		}
 		case "order":

@@ -112,12 +112,23 @@ test("editRouting shares the stored token count between speed and efficiency", a
 	assert.deepEqual(prompts, [["tokens per message (default 900)", "900"]]);
 });
 
-test("editRouting prompts for tokens when speedy-efficiency is selected", async () => {
+test("editRouting prompts for tokens and speed weight when speedy-efficiency is selected", async () => {
 	const prompts: Array<[string, string]> = [];
-	const ctx = makeUiCtx(["sort: (unset)", "speedy-efficiency", "Back"], ["800"], [], [], prompts);
+	const ctx = makeUiCtx(["sort: (unset)", "speedy-efficiency", "Back"], ["800", "0.75"], [], [], prompts);
 	const result = await editRouting(ctx as any, "Routing", {}, false);
-	assert.deepEqual(result, { sort: "speedy-efficiency:800" });
-	assert.deepEqual(prompts, [["tokens per message (default 700)", "700"]]);
+	assert.deepEqual(result, { sort: "speedy-efficiency:800:0.75" });
+	assert.deepEqual(prompts, [
+		["tokens per message (default 700)", "700"],
+		["speed weight 0 to 1 (default 0.5)", "0.5"],
+	]);
+});
+
+test("editRouting rejects an invalid speed weight and keeps the sort", async () => {
+	const notifications: Array<[string, string | undefined]> = [];
+	const ctx = makeUiCtx(["sort: (unset)", "speedy-efficiency", "Back"], ["700", "1.5"], notifications);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, {});
+	assert.deepEqual(notifications, [["sort: invalid speed weight", "warning"]]);
 });
 
 test("editRouting replaces the token count when the sort changes", async () => {

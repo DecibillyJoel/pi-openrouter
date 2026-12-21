@@ -91,7 +91,7 @@ The model list and the session keep the canonical model id. The extension append
 | --- | --- | --- |
 | `allow_fallbacks`, `require_parameters`, `zdr`, `enforce_distillable_text` | `true` or `false` | `true` |
 | `data_collection` | `allow` or `deny` | `deny` |
-| `sort` | `price`, `throughput`, `latency`, `balanced`, `speed`, `efficiency`, or `speedy-efficiency`. The `speed`, `efficiency`, and `speedy-efficiency` values store the token count. | `throughput` or `speed:700` |
+| `sort` | `price`, `throughput`, `latency`, `balanced`, `speed`, `efficiency`, or `speedy-efficiency`. The `speed`, `efficiency`, and `speedy-efficiency` values store the token count. The `speedy-efficiency` value also stores the speed weight. | `throughput` or `speed:700` |
 | `order`, `only`, `ignore`, `quantizations` | List of values. You add or remove one item at a time. | `modal, fireworks/us` |
 | `max_price` | Price limits per million tokens. One row for each key: `prompt`, `completion`, `image`, `audio`, `request`. | `prompt=0.38,completion=1.5` |
 | `preferred_min_throughput` | Tokens per second as one value, or percentiles `p50`, `p75`, `p90`, `p99`. | `120` or `p50=100,p90=50` |
@@ -104,7 +104,7 @@ Per-model keys accept the full model id, the id without a suffix and the `openro
 
 The extension sets `compat.openRouterRouting` to the merged routing object. It removes the field when the merged object is empty. It removes the extension-only sort values (`balanced`, `speed`, `efficiency`, and `speedy-efficiency`) and `metric_percentile` from this object before the request. All `@preset/<slug>` models receive the routing from settings.
 
-When you select `speed`, `efficiency`, or `speedy-efficiency` in the sort menu, the menu asks for tokens per message. The default is 700. The sort value stores the count, for example `speed:700` or `speedy-efficiency:700`. The three sorts share the stored count. A change to another sort removes the token count.
+When you select `speed`, `efficiency`, or `speedy-efficiency` in the sort menu, the menu asks for tokens per message. The default is 700. The sort value stores the count, for example `speed:700` or `speedy-efficiency:700:0.5`. The three sorts share the stored count. A change to another sort removes the token count. When you select `speedy-efficiency`, the menu also asks for a speed weight from 0 to 1. The default is 0.5. The sort value stores the weight as the third part.
 
 The extension sets `compat.supportsStrictMode` from `strictTools` and `modelStrictTools`. A model value wins over the global value in both directions. When no level sets a value, the extension keeps the catalog value. All `@preset/<slug>` models receive the value from settings.
 
@@ -186,11 +186,11 @@ The `efficiency` sort balances the same time-to-token value with the `balanced` 
 
 Higher ratios win. An endpoint without latency or throughput data goes last. An endpoint with zero balanced price has an infinite ratio.
 
-The `speedy-efficiency` sort blends normalized speed and efficiency with equal weight. It uses eligible endpoint medians:
+The `speedy-efficiency` sort blends normalized speed and efficiency with a speed weight. The default speed weight is 0.5. It uses eligible endpoint medians:
 
-- `score = 0.5 * (time / medianTime) + 0.5 * (medianRatio / ratio)`.
+- `score = speedWeight * (time / medianTime) + (1 - speedWeight) * (medianRatio / ratio)`.
 
-Lower scores win. An endpoint without latency or throughput data goes last. An endpoint with an infinite ratio has an efficiency term of 0.
+Lower scores win. A speed weight of 1 ranks endpoints like `speed`. A speed weight of 0 ranks endpoints like `efficiency`. An endpoint without latency or throughput data goes last. An endpoint with an infinite ratio has an efficiency term of 0.
 
 `autoReroute` defaults to `true`. When it is on, the extension pins the top endpoint on session load or reload, and on `/unstick`, only when a sort is configured or implied by the suffix. When no sort can be inferred, it rotates the key and clears the pin without choosing a provider. A reload with `autoReroute` on replaces an earlier manual pin. When `/unstick` runs with `autoReroute` off, it rotates the key and clears the provider pin. An endpoint fetch failure keeps the current routing and shows a warning.
 

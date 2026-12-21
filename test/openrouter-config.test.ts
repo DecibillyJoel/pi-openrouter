@@ -80,13 +80,18 @@ test("balanced sort is stored in config and omitted from request routing", () =>
 test("token-based sorts store tokens in the sort value and stay off request routing", () => {
 	assert.deepEqual(normalizeRouting({ sort: "speed:700" }), { sort: "speed:700" });
 	assert.deepEqual(normalizeRouting({ sort: "efficiency:1200" }), { sort: "efficiency:1200" });
-	assert.deepEqual(normalizeRouting({ sort: "speedy-efficiency:900" }), { sort: "speedy-efficiency:900" });
+	assert.deepEqual(normalizeRouting({ sort: "speedy-efficiency:900" }), { sort: "speedy-efficiency:900:0.5" });
+	assert.deepEqual(normalizeRouting({ sort: "speedy-efficiency:900:0.75" }), { sort: "speedy-efficiency:900:0.75" });
 	assert.deepEqual(normalizeRouting({ sort: "speed" }), { sort: "speed:700" });
-	assert.deepEqual(normalizeRouting({ sort: "speedy-efficiency" }), { sort: "speedy-efficiency:700" });
+	assert.deepEqual(normalizeRouting({ sort: "speedy-efficiency" }), { sort: "speedy-efficiency:700:0.5" });
 	assert.deepEqual(normalizeRouting({ sort: "speed:0" }), {});
 	assert.deepEqual(normalizeRouting({ sort: "speed:abc" }), {});
+	assert.deepEqual(normalizeRouting({ sort: "speedy-efficiency:700:1.5" }), {});
+	assert.deepEqual(normalizeRouting({ sort: "speed:700:0.5" }), {});
 	assert.equal(parseRoutingFieldValue("sort", "efficiency:500"), "efficiency:500");
-	assert.equal(parseRoutingFieldValue("sort", "speedy-efficiency:900"), "speedy-efficiency:900");
+	assert.equal(parseRoutingFieldValue("sort", "speedy-efficiency:900"), "speedy-efficiency:900:0.5");
+	assert.equal(parseRoutingFieldValue("sort", "speedy-efficiency:900:0"), "speedy-efficiency:900:0");
+	assert.equal(parseRoutingFieldValue("sort", "speedy-efficiency:900:1"), "speedy-efficiency:900:1");
 	assert.equal(formatRoutingFieldValue("sort", "speed:700"), "speed:700");
 	const config = normalizeConfig({ routing: { sort: "speed:700" } });
 	const source = {

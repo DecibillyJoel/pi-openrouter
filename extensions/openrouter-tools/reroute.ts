@@ -486,6 +486,7 @@ function speedyMedians(endpoints: readonly EndpointInfo[], tokens: number, perce
 function speedyEfficiencyScore(
 	endpoint: EndpointInfo,
 	tokens: number,
+	speedWeight: number,
 	medians: SpeedyMedians,
 	percentile: MetricPercentile,
 ): number {
@@ -494,7 +495,7 @@ function speedyEfficiencyScore(
 	const ratio = efficiencyRatio(time, balancedPrice(endpoint), tokens);
 	const timeTerm = time / medians.time;
 	const efficiencyTerm = Number.isFinite(ratio) ? medians.ratio / ratio : 0;
-	return 0.5 * timeTerm + 0.5 * efficiencyTerm;
+	return speedWeight * timeTerm + (1 - speedWeight) * efficiencyTerm;
 }
 
 /** Sort endpoints by order, performance preferences, and the configured sort field. */
@@ -515,8 +516,8 @@ export function sortEndpoints(
 	const compare = (a: EndpointInfo, b: EndpointInfo): number => {
 		if (localSort?.kind === "speedy-efficiency" && blendedMedians) {
 			const result = compareScores(
-				speedyEfficiencyScore(a, localSort.tokens, blendedMedians, percentile),
-				speedyEfficiencyScore(b, localSort.tokens, blendedMedians, percentile),
+				speedyEfficiencyScore(a, localSort.tokens, localSort.speedWeight, blendedMedians, percentile),
+				speedyEfficiencyScore(b, localSort.tokens, localSort.speedWeight, blendedMedians, percentile),
 			);
 			return result !== 0 ? result : a.tag.localeCompare(b.tag);
 		}
