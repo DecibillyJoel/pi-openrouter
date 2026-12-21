@@ -91,7 +91,7 @@ The model list and the session keep the canonical model id. The extension append
 | --- | --- | --- |
 | `allow_fallbacks`, `require_parameters`, `zdr`, `enforce_distillable_text` | `true` or `false` | `true` |
 | `data_collection` | `allow` or `deny` | `deny` |
-| `sort` | `price`, `throughput`, `latency` or `balanced` | `throughput` |
+| `sort` | `price`, `throughput`, `latency`, `balanced`, `speed`, or `efficiency`. The `speed` and `efficiency` values store the token count. | `throughput` or `speed:700` |
 | `order`, `only`, `ignore`, `quantizations` | List of values. You add or remove one item at a time. | `modal, fireworks/us` |
 | `max_price` | Price limits per million tokens. One row for each key: `prompt`, `completion`, `image`, `audio`, `request`. | `prompt=0.38,completion=1.5` |
 | `preferred_min_throughput` | Tokens per second as one value, or percentiles `p50`, `p75`, `p90`, `p99`. | `120` or `p50=100,p90=50` |
@@ -101,7 +101,9 @@ In the menu, each field opens an editor for its type. Boolean and enum fields sh
 
 Per-model keys accept the full model id, the id without a suffix and the `openrouter/` form.
 
-The extension sets `compat.openRouterRouting` to the merged routing object. It removes the field when the merged object is empty. It removes the extension-only `balanced` sort value from this object before the request. All `@preset/<slug>` models receive the routing from settings.
+The extension sets `compat.openRouterRouting` to the merged routing object. It removes the field when the merged object is empty. It removes the extension-only sort values (`balanced`, `speed`, and `efficiency`) from this object before the request. All `@preset/<slug>` models receive the routing from settings.
+
+When you select `speed` or `efficiency` in the sort menu, the menu asks for tokens per message. The default is 700. The sort value stores the count, for example `speed:700` or `efficiency:700`. Both sorts share the stored count. A change to another sort removes the token count.
 
 The extension sets `compat.supportsStrictMode` from `strictTools` and `modelStrictTools`. A model value wins over the global value in both directions. When no level sets a value, the extension keeps the catalog value. All `@preset/<slug>` models receive the value from settings.
 
@@ -168,6 +170,18 @@ The `balanced` score is arithmetic from the endpoint fields. It uses the eligibl
 - When 30-minute uptime is missing, add `0.038339 * medianPrice`.
 
 Lower scores win. An endpoint without latency or throughput data goes last. The request count comes from `perf_last_30m_by_workload.text_generation.request_count` in the endpoints payload.
+
+The `speed` sort uses the endpoint p50 metrics to find the time to emit the token count:
+
+- `time = latencyP50 / 1000 + tokensPerMessage / throughputP50` seconds.
+
+Lower times win. An endpoint without latency or throughput data goes last. The default token count is 700.
+
+The `efficiency` sort balances the same time-to-token value with the `balanced` price term:
+
+- `ratio = (tokensPerMessage / time) / balancedPrice`.
+
+Higher ratios win. An endpoint without latency or throughput data goes last. An endpoint with zero balanced price has an infinite ratio.
 
 `autoReroute` defaults to `true`. When it is on, the extension pins the top endpoint on session load or reload, and on `/unstick`, only when a sort is configured or implied by the suffix. When no sort can be inferred, it rotates the key and clears the pin without choosing a provider. A reload with `autoReroute` on replaces an earlier manual pin. When `/unstick` runs with `autoReroute` off, it rotates the key and clears the provider pin. An endpoint fetch failure keeps the current routing and shows a warning.
 

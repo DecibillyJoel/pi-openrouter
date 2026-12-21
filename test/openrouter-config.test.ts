@@ -77,6 +77,25 @@ test("balanced sort is stored in config and omitted from request routing", () =>
 	assert.equal((preset.target as Record<string, any>).compat?.openRouterRouting, undefined);
 });
 
+test("speed and efficiency sorts store tokens in the sort value and stay off request routing", () => {
+	assert.deepEqual(normalizeRouting({ sort: "speed:700" }), { sort: "speed:700" });
+	assert.deepEqual(normalizeRouting({ sort: "efficiency:1200" }), { sort: "efficiency:1200" });
+	assert.deepEqual(normalizeRouting({ sort: "speed" }), { sort: "speed:700" });
+	assert.deepEqual(normalizeRouting({ sort: "speed:0" }), {});
+	assert.deepEqual(normalizeRouting({ sort: "speed:abc" }), {});
+	assert.equal(parseRoutingFieldValue("sort", "efficiency:500"), "efficiency:500");
+	assert.equal(formatRoutingFieldValue("sort", "speed:700"), "speed:700");
+	const config = normalizeConfig({ routing: { sort: "speed:700" } });
+	const source = {
+		id: "vendor/model",
+		name: "Model",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+	};
+	const applied = applyModelSettings(source as never, config, new Set(["vendor/model"])) as Record<string, any>;
+	assert.equal(applied.compat?.openRouterRouting, undefined);
+});
+
 test("normalizeSuffix adds one colon and rejects unknown values", () => {
 	assert.equal(normalizeSuffix("nitro"), ":nitro");
 	assert.equal(normalizeSuffix(" :floor "), ":floor");

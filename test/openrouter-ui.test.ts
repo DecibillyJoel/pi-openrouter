@@ -27,6 +27,7 @@ function makeUiCtx(
 	inputs: Array<string | undefined>,
 	notifications: Array<[string, string | undefined]> = [],
 	offered: string[][] = [],
+	inputPrompts: Array<[string, string]> = [],
 ) {
 	return {
 		mode: "print",
@@ -37,7 +38,10 @@ function makeUiCtx(
 				assert.ok(want === undefined || options.includes(want), `missing option ${want} in ${options.join(", ")}`);
 				return want;
 			},
-			input: async () => inputs.shift(),
+			input: async (title: string, initial?: string) => {
+				inputPrompts.push([title, initial ?? ""]);
+				return inputs.shift();
+			},
 			notify: (message: string, level?: string) => {
 				notifications.push([message, level]);
 			},
@@ -81,7 +85,37 @@ test("editRouting offers and sets the balanced sort", async () => {
 	const ctx = makeUiCtx(["sort: (unset)", "balanced", "Back"], [], [], offered);
 	const result = await editRouting(ctx as any, "Routing", {}, false);
 	assert.deepEqual(result, { sort: "balanced" });
-	assert.deepEqual(offered[1], ["price", "throughput", "latency", "balanced", "Unset"]);
+	assert.deepEqual(offered[1], ["price", "throughput", "latency", "balanced", "speed", "efficiency", "Unset"]);
+});
+
+test("editRouting prompts for tokens per message when speed is selected", async () => {
+	const prompts: Array<[string, string]> = [];
+	const ctx = makeUiCtx(["sort: (unset)", "speed", "Back"], ["900"], [], [], prompts);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { sort: "speed:900" });
+	assert.deepEqual(prompts, [["tokens per message", "700"]]);
+});
+
+test("editRouting shares the stored token count between speed and efficiency", async () => {
+	const prompts: Array<[string, string]> = [];
+	const ctx = makeUiCtx(["sort: speed:900", "efficiency", "Back"], ["900"], [], [], prompts);
+	const result = await editRouting(ctx as any, "Routing", { sort: "speed:900" }, false);
+	assert.deepEqual(result, { sort: "efficiency:900" });
+	assert.deepEqual(prompts, [["tokens per message", "900"]]);
+});
+
+test("editRouting replaces the token count when the sort changes", async () => {
+	const ctx = makeUiCtx(["sort: speed:900", "throughput", "Back"], []);
+	const result = await editRouting(ctx as any, "Routing", { sort: "speed:900" }, false);
+	assert.deepEqual(result, { sort: "throughput" });
+});
+
+test("editRouting rejects an invalid token count and keeps the sort", async () => {
+	const notifications: Array<[string, string | undefined]> = [];
+	const ctx = makeUiCtx(["sort: (unset)", "speed", "Back"], ["0"], notifications);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, {});
+	assert.deepEqual(notifications, [["sort: invalid tokens per message", "warning"]]);
 });
 
 test("editRouting keeps a boolean field when the select list is cancelled", async () => {

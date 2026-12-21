@@ -321,6 +321,61 @@ test("sortEndpoints orders by throughput, latency and price", () => {
 	assert.equal(byPrice.at(-1), "fireworks/ultrafast");
 });
 
+test("sortEndpoints speed ranks by time to emit the token count", () => {
+	const lowLatency = endpoint({
+		tag: "low-latency/slow",
+		latency_last_30m: { p50: 100 },
+		throughput_last_30m: { p50: 50 },
+	});
+	const highThroughput = endpoint({
+		tag: "high-throughput/slow-start",
+		latency_last_30m: { p50: 1000 },
+		throughput_last_30m: { p50: 500 },
+	});
+	const missing = endpoint({ tag: "missing/metrics", latency_last_30m: null, throughput_last_30m: null });
+	const endpoints = parseEndpoints({ data: { endpoints: [missing, highThroughput, lowLatency] } });
+	assert.deepEqual(
+		sortEndpoints(endpoints, "speed:10").map((item: any) => item.tag),
+		["low-latency/slow", "high-throughput/slow-start", "missing/metrics"],
+	);
+	assert.deepEqual(
+		sortEndpoints(endpoints, "speed:700").map((item: any) => item.tag),
+		["high-throughput/slow-start", "low-latency/slow", "missing/metrics"],
+	);
+	assert.deepEqual(
+		sortEndpoints(endpoints, "speed").map((item: any) => item.tag),
+		["high-throughput/slow-start", "low-latency/slow", "missing/metrics"],
+	);
+});
+
+test("sortEndpoints efficiency ranks by speed per unit of balanced price", () => {
+	const cheapSlow = endpoint({
+		tag: "cheap/slow",
+		latency_last_30m: { p50: 1000 },
+		throughput_last_30m: { p50: 10 },
+		pricing: { prompt: "0.00000001", completion: "0.00000002", input_cache_read: "0.000000001", request: "0" },
+	});
+	const expensiveFast = endpoint({
+		tag: "fast/expensive",
+		latency_last_30m: { p50: 100 },
+		throughput_last_30m: { p50: 1000 },
+		pricing: { prompt: "0.000001", completion: "0.000002", input_cache_read: "0.0000001", request: "0" },
+	});
+	const free = endpoint({
+		tag: "free/endpoint",
+		latency_last_30m: { p50: 2000 },
+		throughput_last_30m: { p50: 10 },
+		pricing: { prompt: "0", completion: "0", input_cache_read: "0", request: "0" },
+	});
+	const missing = endpoint({ tag: "missing/metrics", latency_last_30m: null, throughput_last_30m: null });
+	const endpoints = parseEndpoints({ data: { endpoints: [missing, expensiveFast, cheapSlow, free] } });
+	assert.deepEqual(
+		sortEndpoints(endpoints, "efficiency:700").map((item: any) => item.tag),
+		["free/endpoint", "cheap/slow", "fast/expensive", "missing/metrics"],
+	);
+	assert.equal(sortEndpoints(endpoints, "speed:700")[0].tag, "fast/expensive");
+});
+
 test("sortEndpoints balanced ranks endpoints by the arithmetic routing score", () => {
 	const cheapSlow = endpoint({
 		tag: "cheap/slow",

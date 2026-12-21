@@ -94,7 +94,29 @@ export const ROUTING_FIELDS = [
 export type RoutingField = (typeof ROUTING_FIELDS)[number];
 
 export const DATA_COLLECTION_VALUES = ["allow", "deny"] as const;
-export const SORT_VALUES = ["price", "throughput", "latency", "balanced"] as const;
+export const SORT_VALUES = ["price", "throughput", "latency", "balanced", "speed", "efficiency"] as const;
+export const DEFAULT_SORT_TOKENS = 700;
+export type LocalSortKind = "speed" | "efficiency";
+export type SortValue =
+	| (typeof SORT_VALUES)[number]
+	| `speed:${number}`
+	| `efficiency:${number}`;
+
+/** Split a local sort value into its kind and tokens per message. */
+export function parseLocalSort(value: string | undefined): { kind: LocalSortKind; tokens: number } | undefined {
+	if (typeof value !== "string") return undefined;
+	const match = value.trim().toLowerCase().match(/^(speed|efficiency)(?::(\d+))?$/);
+	if (!match) return undefined;
+	const tokens = match[2] === undefined ? DEFAULT_SORT_TOKENS : Number(match[2]);
+	if (!Number.isSafeInteger(tokens) || tokens <= 0) return undefined;
+	return { kind: match[1] as LocalSortKind, tokens };
+}
+
+/** Return true when a sort value is local to the extension and not sent to OpenRouter. */
+export function isLocalSort(value: string | undefined): boolean {
+	return value === "balanced" || parseLocalSort(value) !== undefined;
+}
+
 export const MAX_PRICE_KEYS = ["prompt", "completion", "image", "audio", "request"] as const;
 export const PERCENTILE_KEYS = ["p50", "p75", "p90", "p99"] as const;
 
@@ -119,7 +141,7 @@ export interface RoutingConfig {
 	zdr?: boolean;
 	enforce_distillable_text?: boolean;
 	data_collection?: "allow" | "deny";
-	sort?: (typeof SORT_VALUES)[number];
+	sort?: SortValue;
 	order?: string[];
 	only?: string[];
 	ignore?: string[];
@@ -182,6 +204,8 @@ export function normalizeRoutingValue(field: RoutingField, value: unknown): Rout
 		case "sort": {
 			if (typeof value !== "string") return undefined;
 			const normalized = value.trim().toLowerCase();
+			const local = parseLocalSort(normalized);
+			if (local) return `${local.kind}:${local.tokens}`;
 			return SORT_VALUES.includes(normalized as (typeof SORT_VALUES)[number]) ? normalized : undefined;
 		}
 		case "order":
@@ -526,10 +550,10 @@ function openAiBaseUrl(baseUrl: string): string {
 	return trimmed.endsWith("/api") ? `${trimmed}/v1` : baseUrl;
 }
 
-/** Remove the extension-only balanced sort option before sending routing to OpenRouter. */
+/** Remove the extension-only sort values before sending routing to OpenRouter. */
 function wireRouting(routing: RoutingConfig): Record<string, unknown> {
 	const result: Record<string, unknown> = { ...routing };
-	if (result.sort === "balanced") delete result.sort;
+	if (typeof result.sort === "string" && isLocalSort(result.sort)) delete result.sort;
 	return result;
 }
 

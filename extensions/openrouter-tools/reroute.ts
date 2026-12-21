@@ -9,6 +9,7 @@ import {
 	localPresetRouting,
 	localPresetTier,
 	normalizeSuffix,
+	parseLocalSort,
 	routingFor,
 	serviceTierFor,
 	stripRoutingSuffixes,
@@ -422,6 +423,36 @@ function compareScores(left: number, right: number): number {
 	return left - right;
 }
 
+/** Time in seconds to emit the given tokens, or undefined when metrics are missing. */
+function timeToTokens(endpoint: EndpointInfo, tokens: number): number | undefined {
+	if (endpoint.latencyP50 === null || endpoint.throughputP50 === null || endpoint.throughputP50 <= 0) {
+		return undefined;
+	}
+	return endpoint.latencyP50 / 1000 + tokens / endpoint.throughputP50;
+}
+
+/** Effective tokens per second per unit of balanced endpoint price. */
+function efficiencyRatio(time: number, price: number, tokens: number): number {
+	const speed = tokens / time;
+	if (price <= 0) return Number.POSITIVE_INFINITY;
+	return speed / price;
+}
+
+function compareSpeed(left: number | undefined, right: number | undefined): number {
+	if (left === undefined && right === undefined) return 0;
+	if (left === undefined) return 1;
+	if (right === undefined) return -1;
+	return left - right;
+}
+
+function compareEfficiency(left: number | undefined, right: number | undefined): number {
+	if (left === undefined && right === undefined) return 0;
+	if (left === undefined) return 1;
+	if (right === undefined) return -1;
+	if (left === right) return 0;
+	return left > right ? -1 : 1;
+}
+
 /** Sort endpoints by order, performance preferences, and the configured sort field. */
 export function sortEndpoints(
 	endpoints: readonly EndpointInfo[],
@@ -432,7 +463,23 @@ export function sortEndpoints(
 		: sortOrRouting;
 	const sort = routing.sort;
 	const medians = sort === "balanced" ? balancedMedians(endpoints) : undefined;
+	const localSort = parseLocalSort(sort);
 	const compare = (a: EndpointInfo, b: EndpointInfo): number => {
+		if (localSort?.kind === "speed") {
+			const result = compareSpeed(
+				timeToTokens(a, localSort.tokens),
+				timeToTokens(b, localSort.tokens),
+			);
+			return result !== 0 ? result : a.tag.localeCompare(b.tag);
+		}
+		if (localSort?.kind === "efficiency") {
+			const leftTime = timeToTokens(a, localSort.tokens);
+			const rightTime = timeToTokens(b, localSort.tokens);
+			const left = leftTime === undefined ? undefined : efficiencyRatio(leftTime, balancedPrice(a), localSort.tokens);
+			const right = rightTime === undefined ? undefined : efficiencyRatio(rightTime, balancedPrice(b), localSort.tokens);
+			const result = compareEfficiency(left, right);
+			return result !== 0 ? result : a.tag.localeCompare(b.tag);
+		}
 		if (sort === "latency") {
 			if (a.latencyP50 === null && b.latencyP50 === null) return a.tag.localeCompare(b.tag);
 			if (a.latencyP50 === null) return 1;

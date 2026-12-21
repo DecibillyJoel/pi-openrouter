@@ -18,6 +18,7 @@ import {
 import {
 	BASE_URL,
 	DATA_COLLECTION_VALUES,
+	DEFAULT_SORT_TOKENS,
 	LOCAL_PRESET_PREFIX,
 	MAX_PRICE_KEYS,
 	PERCENTILE_KEYS,
@@ -30,6 +31,7 @@ import {
 	formatRoutingFieldValue,
 	isValidPresetName,
 	normalizeSuffix,
+	parseLocalSort,
 	parseRoutingFieldValue,
 	stripRoutingSuffixes,
 	type LocalPreset,
@@ -501,6 +503,37 @@ async function editLimitField(
 
 const LIST_FIELDS = new Set<RoutingField>(["order", "only", "ignore", "quantizations"]);
 
+async function editSortField(
+	ctx: ExtensionCommandContext,
+	current: RoutingValue | null | undefined,
+	allowNull: boolean,
+): Promise<FieldEditResult> {
+	const options = [...SORT_VALUES, "Unset", ...(allowNull ? ["Removed (null)"] : [])];
+	const choice = await ctx.ui.select("sort", options);
+	if (choice === undefined) return { action: "cancel" };
+	if (choice === "Unset") return { action: "delete" };
+	if (choice === "Removed (null)") return { action: "set", value: null };
+	if (choice === "speed" || choice === "efficiency") {
+		const currentLocal = parseLocalSort(typeof current === "string" ? current : undefined);
+		const defaultTokens = currentLocal?.tokens ?? DEFAULT_SORT_TOKENS;
+		const input = await ctx.ui.input("tokens per message", String(defaultTokens));
+		if (input === undefined) return { action: "cancel" };
+		const trimmed = input.trim();
+		const tokens = trimmed === "" ? DEFAULT_SORT_TOKENS : Number(trimmed);
+		if (!Number.isSafeInteger(tokens) || tokens <= 0) {
+			ctx.ui.notify("sort: invalid tokens per message", "warning");
+			return { action: "cancel" };
+		}
+		return { action: "set", value: `${choice}:${tokens}` };
+	}
+	const parsed = parseRoutingFieldValue("sort", choice);
+	if (parsed === undefined) {
+		ctx.ui.notify("sort: invalid value", "warning");
+		return { action: "cancel" };
+	}
+	return { action: "set", value: parsed };
+}
+
 async function editRoutingField(
 	ctx: ExtensionCommandContext,
 	field: RoutingField,
@@ -510,7 +543,7 @@ async function editRoutingField(
 ): Promise<FieldEditResult> {
 	if (BOOLEAN_FIELDS.has(field)) return editChoiceField(ctx, field, ["true", "false"], allowNull);
 	if (field === "data_collection") return editChoiceField(ctx, field, DATA_COLLECTION_VALUES, allowNull);
-	if (field === "sort") return editChoiceField(ctx, field, SORT_VALUES, allowNull);
+	if (field === "sort") return editSortField(ctx, current, allowNull);
 	if (field === "max_price") {
 		return editNumberMapField(ctx, field, MAX_PRICE_KEYS, numberMap(current, MAX_PRICE_KEYS), allowNull, escapeSaves);
 	}
