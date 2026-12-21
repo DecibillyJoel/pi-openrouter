@@ -93,7 +93,7 @@ test("editRouting prompts for tokens per message when speed is selected", async 
 	const ctx = makeUiCtx(["sort: (unset)", "speed", "Back"], ["900"], [], [], prompts);
 	const result = await editRouting(ctx as any, "Routing", {}, false);
 	assert.deepEqual(result, { sort: "speed:900" });
-	assert.deepEqual(prompts, [["tokens per message", "700"]]);
+	assert.deepEqual(prompts, [["tokens per message (default 700)", "700"]]);
 });
 
 test("editRouting shares the stored token count between speed and efficiency", async () => {
@@ -101,7 +101,7 @@ test("editRouting shares the stored token count between speed and efficiency", a
 	const ctx = makeUiCtx(["sort: speed:900", "efficiency", "Back"], ["900"], [], [], prompts);
 	const result = await editRouting(ctx as any, "Routing", { sort: "speed:900" }, false);
 	assert.deepEqual(result, { sort: "efficiency:900" });
-	assert.deepEqual(prompts, [["tokens per message", "900"]]);
+	assert.deepEqual(prompts, [["tokens per message (default 900)", "900"]]);
 });
 
 test("editRouting replaces the token count when the sort changes", async () => {

@@ -516,7 +516,10 @@ async function editSortField(
 	if (choice === "speed" || choice === "efficiency") {
 		const currentLocal = parseLocalSort(typeof current === "string" ? current : undefined);
 		const defaultTokens = currentLocal?.tokens ?? DEFAULT_SORT_TOKENS;
-		const input = await ctx.ui.input("tokens per message", String(defaultTokens));
+		const input = await ctx.ui.input(
+			`tokens per message (default ${defaultTokens})`,
+			String(defaultTokens),
+		);
 		if (input === undefined) return { action: "cancel" };
 		const trimmed = input.trim();
 		const tokens = trimmed === "" ? DEFAULT_SORT_TOKENS : Number(trimmed);
