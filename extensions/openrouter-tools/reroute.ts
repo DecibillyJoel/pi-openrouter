@@ -41,7 +41,9 @@ export interface EndpointInfo {
 	status: number;
 	uptimeLast30m: number | null;
 	latencyP50: number | null;
+	latencyP90: number | null;
 	throughputP50: number | null;
+	throughputP90: number | null;
 	requestCount: number | null;
 	latencyPercentiles: Percentiles;
 	throughputPercentiles: Percentiles;
@@ -125,7 +127,9 @@ export function parseEndpoints(payload: unknown): EndpointInfo[] {
 			status: nullableNumber(raw.status) ?? 0,
 			uptimeLast30m: nullableNumber(raw.uptime_last_30m),
 			latencyP50: latency.p50,
+			latencyP90: latency.p90,
 			throughputP50: throughput.p50,
+			throughputP90: throughput.p90,
 			requestCount: nullableNumber(workload.request_count),
 			latencyPercentiles: latency,
 			throughputPercentiles: throughput,
@@ -379,12 +383,12 @@ function balancedMedians(endpoints: readonly EndpointInfo[]): BalancedMedians {
 	const price = median(endpoints.map(balancedPrice)) ?? 0;
 	const latency = median(
 		endpoints
-			.map((endpoint) => endpoint.latencyP50)
+			.map((endpoint) => endpoint.latencyP90)
 			.filter((value): value is number => value !== null && value > 0),
 	) ?? 1;
 	const throughput = median(
 		endpoints
-			.map((endpoint) => endpoint.throughputP50)
+			.map((endpoint) => endpoint.throughputP90)
 			.filter((value): value is number => value !== null && value > 0),
 	) ?? 1;
 	const requests = median(
@@ -397,15 +401,15 @@ function balancedMedians(endpoints: readonly EndpointInfo[]): BalancedMedians {
 
 function balancedScore(endpoint: EndpointInfo, medians: BalancedMedians): number {
 	if (
-		endpoint.latencyP50 === null ||
-		endpoint.throughputP50 === null ||
-		endpoint.throughputP50 <= 0
+		endpoint.latencyP90 === null ||
+		endpoint.throughputP90 === null ||
+		endpoint.throughputP90 <= 0
 	) {
 		return Number.POSITIVE_INFINITY;
 	}
 	let score = balancedPrice(endpoint);
-	score += BALANCED_RELATIVE_LATENCY_WEIGHT * medians.price * (endpoint.latencyP50 / medians.latency);
-	score += BALANCED_SPEED_WEIGHT * medians.price * ((medians.throughput / endpoint.throughputP50) ** BALANCED_SPEED_POWER);
+	score += BALANCED_RELATIVE_LATENCY_WEIGHT * medians.price * (endpoint.latencyP90 / medians.latency);
+	score += BALANCED_SPEED_WEIGHT * medians.price * ((medians.throughput / endpoint.throughputP90) ** BALANCED_SPEED_POWER);
 	if (endpoint.requestCount !== null && endpoint.requestCount > 0) {
 		const ratio = endpoint.requestCount / medians.requests;
 		score -= BALANCED_REQUEST_WEIGHT * medians.price * Math.min(Math.log(ratio), Math.log(BALANCED_REQUEST_CAP));
@@ -425,10 +429,10 @@ function compareScores(left: number, right: number): number {
 
 /** Time in seconds to emit the given tokens, or undefined when metrics are missing. */
 function timeToTokens(endpoint: EndpointInfo, tokens: number): number | undefined {
-	if (endpoint.latencyP50 === null || endpoint.throughputP50 === null || endpoint.throughputP50 <= 0) {
+	if (endpoint.latencyP90 === null || endpoint.throughputP90 === null || endpoint.throughputP90 <= 0) {
 		return undefined;
 	}
-	return endpoint.latencyP50 / 1000 + tokens / endpoint.throughputP50;
+	return endpoint.latencyP90 / 1000 + tokens / endpoint.throughputP90;
 }
 
 /** Effective tokens per second per unit of balanced endpoint price. */
@@ -453,6 +457,33 @@ function compareEfficiency(left: number | undefined, right: number | undefined):
 	return left > right ? -1 : 1;
 }
 
+interface SpeedyMedians {
+	time: number;
+	ratio: number;
+}
+
+function speedyMedians(endpoints: readonly EndpointInfo[], tokens: number): SpeedyMedians {
+	const times: number[] = [];
+	const ratios: number[] = [];
+	for (const endpoint of endpoints) {
+		const time = timeToTokens(endpoint, tokens);
+		if (time === undefined) continue;
+		times.push(time);
+		const ratio = efficiencyRatio(time, balancedPrice(endpoint), tokens);
+		if (Number.isFinite(ratio) && ratio > 0) ratios.push(ratio);
+	}
+	return { time: median(times) ?? 1, ratio: median(ratios) ?? 1 };
+}
+
+function speedyEfficiencyScore(endpoint: EndpointInfo, tokens: number, medians: SpeedyMedians): number {
+	const time = timeToTokens(endpoint, tokens);
+	if (time === undefined) return Number.POSITIVE_INFINITY;
+	const ratio = efficiencyRatio(time, balancedPrice(endpoint), tokens);
+	const timeTerm = time / medians.time;
+	const efficiencyTerm = Number.isFinite(ratio) ? medians.ratio / ratio : 0;
+	return 0.5 * timeTerm + 0.5 * efficiencyTerm;
+}
+
 /** Sort endpoints by order, performance preferences, and the configured sort field. */
 export function sortEndpoints(
 	endpoints: readonly EndpointInfo[],
@@ -464,7 +495,17 @@ export function sortEndpoints(
 	const sort = routing.sort;
 	const medians = sort === "balanced" ? balancedMedians(endpoints) : undefined;
 	const localSort = parseLocalSort(sort);
+	const blendedMedians = localSort?.kind === "speedy-efficiency"
+		? speedyMedians(endpoints, localSort.tokens)
+		: undefined;
 	const compare = (a: EndpointInfo, b: EndpointInfo): number => {
+		if (localSort?.kind === "speedy-efficiency" && blendedMedians) {
+			const result = compareScores(
+				speedyEfficiencyScore(a, localSort.tokens, blendedMedians),
+				speedyEfficiencyScore(b, localSort.tokens, blendedMedians),
+			);
+			return result !== 0 ? result : a.tag.localeCompare(b.tag);
+		}
 		if (localSort?.kind === "speed") {
 			const result = compareSpeed(
 				timeToTokens(a, localSort.tokens),
@@ -481,19 +522,19 @@ export function sortEndpoints(
 			return result !== 0 ? result : a.tag.localeCompare(b.tag);
 		}
 		if (sort === "latency") {
-			if (a.latencyP50 === null && b.latencyP50 === null) return a.tag.localeCompare(b.tag);
-			if (a.latencyP50 === null) return 1;
-			if (b.latencyP50 === null) return -1;
-			return a.latencyP50 - b.latencyP50 || a.tag.localeCompare(b.tag);
+			if (a.latencyP90 === null && b.latencyP90 === null) return a.tag.localeCompare(b.tag);
+			if (a.latencyP90 === null) return 1;
+			if (b.latencyP90 === null) return -1;
+			return a.latencyP90 - b.latencyP90 || a.tag.localeCompare(b.tag);
 		}
 		if (sort === "price") {
 			return a.pricing.prompt - b.pricing.prompt || a.tag.localeCompare(b.tag);
 		}
 		if (sort === "throughput") {
-			if (a.throughputP50 === null && b.throughputP50 === null) return a.tag.localeCompare(b.tag);
-			if (a.throughputP50 === null) return 1;
-			if (b.throughputP50 === null) return -1;
-			return b.throughputP50 - a.throughputP50 || a.tag.localeCompare(b.tag);
+			if (a.throughputP90 === null && b.throughputP90 === null) return a.tag.localeCompare(b.tag);
+			if (a.throughputP90 === null) return 1;
+			if (b.throughputP90 === null) return -1;
+			return b.throughputP90 - a.throughputP90 || a.tag.localeCompare(b.tag);
 		}
 		if (sort === "balanced" && medians) {
 			const result = compareScores(balancedScore(a, medians), balancedScore(b, medians));
@@ -520,8 +561,8 @@ export function formatPrice(perMillionDollars: number): string {
 /** One-line metrics text for a picker row. */
 export function describeEndpoint(endpoint: EndpointInfo): string {
 	const price = `in ${formatPrice(endpoint.pricing.prompt)}/M · out ${formatPrice(endpoint.pricing.completion)}/M · cache ${formatPrice(endpoint.pricing.cacheRead)}/M`;
-	const latency = endpoint.latencyP50 === null ? "n/a" : `${Math.round(endpoint.latencyP50)}ms`;
-	const throughput = endpoint.throughputP50 === null ? "n/a" : `${Math.round(endpoint.throughputP50)} t/s`;
+	const latency = endpoint.latencyP90 === null ? "n/a" : `${Math.round(endpoint.latencyP90)}ms`;
+	const throughput = endpoint.throughputP90 === null ? "n/a" : `${Math.round(endpoint.throughputP90)} t/s`;
 	const uptime = endpoint.uptimeLast30m === null ? "n/a" : `${endpoint.uptimeLast30m.toFixed(0)}%`;
 	return `${price} · ${latency} · ${throughput} · up ${uptime}`;
 }

@@ -513,7 +513,7 @@ async function editSortField(
 	if (choice === undefined) return { action: "cancel" };
 	if (choice === "Unset") return { action: "delete" };
 	if (choice === "Removed (null)") return { action: "set", value: null };
-	if (choice === "speed" || choice === "efficiency") {
+	if (choice === "speed" || choice === "efficiency" || choice === "speedy-efficiency") {
 		const currentLocal = parseLocalSort(typeof current === "string" ? current : undefined);
 		const defaultTokens = currentLocal?.tokens ?? DEFAULT_SORT_TOKENS;
 		const input = await ctx.ui.input(

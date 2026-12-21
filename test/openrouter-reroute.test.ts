@@ -58,7 +58,7 @@ function endpoint(overrides: Record<string, unknown> = {}) {
 		status: 0,
 		uptime_last_30m: 100,
 		latency_last_30m: { p50: 433, p90: 1077 },
-		throughput_last_30m: { p50: 357 },
+		throughput_last_30m: { p50: 357, p90: 357 },
 		context_length: 1048576,
 		max_completion_tokens: 943718,
 		quantization: "unknown",
@@ -77,8 +77,8 @@ const PAYLOAD = {
 				provider_name: "Fireworks",
 				tag: "fireworks/ultrafast",
 				service_tier: "ultrafast",
-				latency_last_30m: { p50: 337 },
-				throughput_last_30m: { p50: 624 },
+				latency_last_30m: { p50: 337, p90: 337 },
+				throughput_last_30m: { p50: 624, p90: 624 },
 				pricing: { prompt: "0.000000375", completion: "0.0000015", input_cache_read: "0.0000000075", request: "0" },
 			}),
 			endpoint({
@@ -87,16 +87,16 @@ const PAYLOAD = {
 				service_tier: "priority",
 				status: -2,
 				uptime_last_30m: 86.7,
-				latency_last_30m: { p50: 393 },
-				throughput_last_30m: { p50: 158 },
+				latency_last_30m: { p50: 393, p90: 393 },
+				throughput_last_30m: { p50: 158, p90: 158 },
 				pricing: { prompt: "0.00000002", completion: "0.0000001", input_cache_read: "0.000000014", request: "0" },
 			}),
 			endpoint({
 				provider_name: "DigitalOcean",
 				tag: "digitalocean",
 				service_tier: null,
-				latency_last_30m: { p50: 519 },
-				throughput_last_30m: { p50: 331 },
+				latency_last_30m: { p50: 519, p90: 519 },
+				throughput_last_30m: { p50: 331, p90: 331 },
 				context_length: 1048576,
 				pricing: { prompt: "0.0000003", completion: "0.0000012", input_cache_read: "0.000000006", request: "0" },
 			}),
@@ -145,21 +145,25 @@ test("parseEndpoints keeps the per-request price in dollars and converts token p
 	assert.equal(eligibleEndpoints(parsed, blocked).length, 0);
 });
 
-test("parseEndpoints converts prices to per-million and reads p50 metrics", () => {
+test("parseEndpoints converts prices to per-million and reads percentile metrics", () => {
 	const endpoints = parseEndpoints(PAYLOAD);
 	assert.equal(endpoints.length, 6);
 	const modal = endpoints.find((item: any) => item.tag === "modal/fast");
 	assert.ok(modal);
 	assert.deepEqual(modal.pricing, { prompt: 0.25, completion: 1, cacheRead: 0.005, request: 0, image: 0 });
 	assert.equal(modal.latencyP50, 433);
+	assert.equal(modal.latencyP90, 1077);
 	assert.equal(modal.throughputP50, 357);
+	assert.equal(modal.throughputP90, 357);
 	assert.equal(modal.uptimeLast30m, 100);
 	assert.equal(modal.serviceTier, "priority");
 	assert.equal(modal.status, 0);
 	assert.equal(modal.requestCount, null);
 	const slow = endpoints.find((item: any) => item.tag === "slow/endpoint");
 	assert.equal(slow.latencyP50, null);
+	assert.equal(slow.latencyP90, null);
 	assert.equal(slow.throughputP50, null);
+	assert.equal(slow.throughputP90, null);
 });
 
 test("parseEndpoints reads the text generation request count and workload metrics", () => {
@@ -172,8 +176,8 @@ test("parseEndpoints reads the text generation request count and workload metric
 					throughput_last_30m: null,
 					perf_last_30m_by_workload: {
 						text_generation: {
-							latency: { p50: 320 },
-							throughput: { p50: 210 },
+							latency: { p50: 320, p90: 400 },
+							throughput: { p50: 210, p90: 260 },
 							request_count: 12345,
 						},
 					},
@@ -185,7 +189,9 @@ test("parseEndpoints reads the text generation request count and workload metric
 	const stats = endpoints.find((item: any) => item.tag === "stats/request");
 	assert.equal(stats.requestCount, 12345);
 	assert.equal(stats.latencyP50, 320);
+	assert.equal(stats.latencyP90, 400);
 	assert.equal(stats.throughputP50, 210);
+	assert.equal(stats.throughputP90, 260);
 	const none = endpoints.find((item: any) => item.tag === "stats/none");
 	assert.equal(none.requestCount, null);
 });
@@ -324,13 +330,13 @@ test("sortEndpoints orders by throughput, latency and price", () => {
 test("sortEndpoints speed ranks by time to emit the token count", () => {
 	const lowLatency = endpoint({
 		tag: "low-latency/slow",
-		latency_last_30m: { p50: 100 },
-		throughput_last_30m: { p50: 50 },
+		latency_last_30m: { p50: 100, p90: 100 },
+		throughput_last_30m: { p50: 50, p90: 50 },
 	});
 	const highThroughput = endpoint({
 		tag: "high-throughput/slow-start",
-		latency_last_30m: { p50: 1000 },
-		throughput_last_30m: { p50: 500 },
+		latency_last_30m: { p50: 1000, p90: 1000 },
+		throughput_last_30m: { p50: 500, p90: 500 },
 	});
 	const missing = endpoint({ tag: "missing/metrics", latency_last_30m: null, throughput_last_30m: null });
 	const endpoints = parseEndpoints({ data: { endpoints: [missing, highThroughput, lowLatency] } });
@@ -351,20 +357,20 @@ test("sortEndpoints speed ranks by time to emit the token count", () => {
 test("sortEndpoints efficiency ranks by speed per unit of balanced price", () => {
 	const cheapSlow = endpoint({
 		tag: "cheap/slow",
-		latency_last_30m: { p50: 1000 },
-		throughput_last_30m: { p50: 10 },
+		latency_last_30m: { p50: 1000, p90: 1000 },
+		throughput_last_30m: { p50: 10, p90: 10 },
 		pricing: { prompt: "0.00000001", completion: "0.00000002", input_cache_read: "0.000000001", request: "0" },
 	});
 	const expensiveFast = endpoint({
 		tag: "fast/expensive",
-		latency_last_30m: { p50: 100 },
-		throughput_last_30m: { p50: 1000 },
+		latency_last_30m: { p50: 100, p90: 100 },
+		throughput_last_30m: { p50: 1000, p90: 1000 },
 		pricing: { prompt: "0.000001", completion: "0.000002", input_cache_read: "0.0000001", request: "0" },
 	});
 	const free = endpoint({
 		tag: "free/endpoint",
-		latency_last_30m: { p50: 2000 },
-		throughput_last_30m: { p50: 10 },
+		latency_last_30m: { p50: 2000, p90: 2000 },
+		throughput_last_30m: { p50: 10, p90: 10 },
 		pricing: { prompt: "0", completion: "0", input_cache_read: "0", request: "0" },
 	});
 	const missing = endpoint({ tag: "missing/metrics", latency_last_30m: null, throughput_last_30m: null });
@@ -376,18 +382,66 @@ test("sortEndpoints efficiency ranks by speed per unit of balanced price", () =>
 	assert.equal(sortEndpoints(endpoints, "speed:700")[0].tag, "fast/expensive");
 });
 
+test("sortEndpoints metric sorts use P90 values instead of P50 values", () => {
+	const p50Fast = endpoint({
+		tag: "p50-fast",
+		latency_last_30m: { p50: 100, p90: 2000 },
+		throughput_last_30m: { p50: 1000, p90: 10 },
+	});
+	const p90Fast = endpoint({
+		tag: "p90-fast",
+		latency_last_30m: { p50: 500, p90: 200 },
+		throughput_last_30m: { p50: 100, p90: 1000 },
+	});
+	const endpoints = parseEndpoints({ data: { endpoints: [p50Fast, p90Fast] } });
+	assert.equal(sortEndpoints(endpoints, "latency")[0].tag, "p90-fast");
+	assert.equal(sortEndpoints(endpoints, "throughput")[0].tag, "p90-fast");
+	assert.equal(sortEndpoints(endpoints, "speed:700")[0].tag, "p90-fast");
+	assert.equal(sortEndpoints(endpoints, "efficiency:700")[0].tag, "p90-fast");
+	assert.equal(sortEndpoints(endpoints, "balanced")[0].tag, "p90-fast");
+});
+
+test("sortEndpoints speedy-efficiency blends speed and efficiency", () => {
+	const fastExpensive = endpoint({
+		tag: "fast/expensive",
+		latency_last_30m: { p50: 100, p90: 100 },
+		throughput_last_30m: { p50: 1000, p90: 1000 },
+		pricing: { prompt: "0", completion: "0.00001", input_cache_read: "0", request: "0" },
+	});
+	const cheapSlow = endpoint({
+		tag: "cheap/slow",
+		latency_last_30m: { p50: 2000, p90: 2000 },
+		throughput_last_30m: { p50: 10, p90: 10 },
+		pricing: { prompt: "0", completion: "0.00000001", input_cache_read: "0", request: "0" },
+	});
+	const balanced = endpoint({
+		tag: "balanced/endpoint",
+		latency_last_30m: { p50: 300, p90: 300 },
+		throughput_last_30m: { p50: 200, p90: 200 },
+		pricing: { prompt: "0", completion: "0.000001", input_cache_read: "0", request: "0" },
+	});
+	const missing = endpoint({ tag: "missing/metrics", latency_last_30m: null, throughput_last_30m: null });
+	const endpoints = parseEndpoints({ data: { endpoints: [missing, cheapSlow, fastExpensive, balanced] } });
+	assert.deepEqual(
+		sortEndpoints(endpoints, "speedy-efficiency:700").map((item: any) => item.tag),
+		["balanced/endpoint", "fast/expensive", "cheap/slow", "missing/metrics"],
+	);
+	assert.equal(sortEndpoints(endpoints, "speed:700")[0].tag, "fast/expensive");
+	assert.equal(sortEndpoints(endpoints, "efficiency:700")[0].tag, "cheap/slow");
+});
+
 test("sortEndpoints balanced ranks endpoints by the arithmetic routing score", () => {
 	const cheapSlow = endpoint({
 		tag: "cheap/slow",
 		pricing: { prompt: "0.00000001", completion: "0.00000002", input_cache_read: "0.000000001", request: "0" },
-		latency_last_30m: { p50: 1000 },
-		throughput_last_30m: { p50: 10 },
+		latency_last_30m: { p50: 1000, p90: 1000 },
+		throughput_last_30m: { p50: 10, p90: 10 },
 	});
 	const fastExpensive = endpoint({
 		tag: "fast/expensive",
 		pricing: { prompt: "0.0000005", completion: "0.000001", input_cache_read: "0.0000001", request: "0" },
-		latency_last_30m: { p50: 100 },
-		throughput_last_30m: { p50: 1000 },
+		latency_last_30m: { p50: 100, p90: 100 },
+		throughput_last_30m: { p50: 1000, p90: 1000 },
 	});
 	const missingMetrics = endpoint({ tag: "missing/metrics", latency_last_30m: null, throughput_last_30m: null });
 	const sorted = sortEndpoints(
@@ -400,8 +454,8 @@ test("sortEndpoints balanced ranks endpoints by the arithmetic routing score", (
 test("sortEndpoints balanced prefers endpoints with more requests and penalizes missing requests", () => {
 	const base = {
 		service_tier: null,
-		latency_last_30m: { p50: 400 },
-		throughput_last_30m: { p50: 200 },
+		latency_last_30m: { p50: 400, p90: 400 },
+		throughput_last_30m: { p50: 200, p90: 200 },
 		pricing: { prompt: "0.0000001", completion: "0.0000004", input_cache_read: "0.00000002", request: "0" },
 	};
 	const busy = endpoint({ ...base, tag: "busy/endpoint", perf_last_30m_by_workload: { text_generation: { request_count: 1000 } } });
@@ -417,8 +471,8 @@ test("sortEndpoints balanced prefers endpoints with more requests and penalizes 
 
 test("sortEndpoints balanced ignores the priority service tier", () => {
 	const base = {
-		latency_last_30m: { p50: 400 },
-		throughput_last_30m: { p50: 200 },
+		latency_last_30m: { p50: 400, p90: 400 },
+		throughput_last_30m: { p50: 200, p90: 200 },
 		pricing: { prompt: "0.0000001", completion: "0.0000004", input_cache_read: "0.00000002", request: "0" },
 	};
 	const priority = endpoint({ ...base, tag: "a/priority", service_tier: "priority" });
@@ -511,14 +565,14 @@ test("rerouteOptions returns at most 10 rows with metrics in the detail", () => 
 		endpoint({
 			provider_name: `Provider ${index}`,
 			tag: `p${index}/fast`,
-			throughput_last_30m: { p50: 300 + index },
+			throughput_last_30m: { p50: 300 + index, p90: 300 + index },
 		}),
 	);
 	const options = rerouteOptions(parseEndpoints({ data: { endpoints: many } }), target);
 	assert.equal(options.length, 10);
 	assert.equal(options[0].value, "p13/fast");
 	assert.match(options[0].label, /Provider 13/);
-	assert.match(options[0].detail, /in \$0\.25\/M · out \$1\/M · cache \$0\.005\/M · 433ms · 313 t\/s · up 100%/);
+	assert.match(options[0].detail, /in \$0\.25\/M · out \$1\/M · cache \$0\.005\/M · 1077ms · 313 t\/s · up 100%/);
 	assert.equal(formatPrice(0), "$0");
 	assert.match(describeEndpoint(parseEndpoints(PAYLOAD)[5]), /n\/a/);
 });

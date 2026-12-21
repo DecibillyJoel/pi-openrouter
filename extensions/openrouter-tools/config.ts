@@ -94,18 +94,19 @@ export const ROUTING_FIELDS = [
 export type RoutingField = (typeof ROUTING_FIELDS)[number];
 
 export const DATA_COLLECTION_VALUES = ["allow", "deny"] as const;
-export const SORT_VALUES = ["price", "throughput", "latency", "balanced", "speed", "efficiency"] as const;
+export const SORT_VALUES = ["price", "throughput", "latency", "balanced", "speed", "efficiency", "speedy-efficiency"] as const;
 export const DEFAULT_SORT_TOKENS = 700;
-export type LocalSortKind = "speed" | "efficiency";
+export type LocalSortKind = "speed" | "efficiency" | "speedy-efficiency";
 export type SortValue =
 	| (typeof SORT_VALUES)[number]
 	| `speed:${number}`
-	| `efficiency:${number}`;
+	| `efficiency:${number}`
+	| `speedy-efficiency:${number}`;
 
 /** Split a local sort value into its kind and tokens per message. */
 export function parseLocalSort(value: string | undefined): { kind: LocalSortKind; tokens: number } | undefined {
 	if (typeof value !== "string") return undefined;
-	const match = value.trim().toLowerCase().match(/^(speed|efficiency)(?::(\d+))?$/);
+	const match = value.trim().toLowerCase().match(/^(speedy-efficiency|speed|efficiency)(?::(\d+))?$/);
 	if (!match) return undefined;
 	const tokens = match[2] === undefined ? DEFAULT_SORT_TOKENS : Number(match[2]);
 	if (!Number.isSafeInteger(tokens) || tokens <= 0) return undefined;
