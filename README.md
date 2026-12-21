@@ -202,7 +202,7 @@ The sticky entry data holds the pin: `{ "generation": n, "route": { "slug": "<en
 
 ## Local presets
 
-In the local preset editor, `Back` and Escape both keep staged edits. In the global routing and per-model routing editors, Escape discards a staged draft; use `Back` to keep it.
+In every routing and local preset editor, `Back` and Escape both keep staged edits. Escape at the top-level `/openrouter` menu closes the menu without a new change.
 
 A local preset is a virtual model for one model slug. The model list shows it as `@pi-preset/<name>` under the provider `openrouter-presets`. The preset sets its own suffix, service tier and routing fields. The resolver applies the global settings and the preset overrides only. It ignores per-model overrides for the target model.
 

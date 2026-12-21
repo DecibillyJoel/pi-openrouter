@@ -173,16 +173,16 @@ test("editRouting warns on an invalid max_price number and stays in the sub-menu
 	assert.deepEqual(notifications, [["max_price: invalid value", "warning"]]);
 });
 
-test("editRouting discards a max_price draft on escape", async () => {
+test("editRouting saves a max_price draft on escape", async () => {
 	const ctx = makeUiCtx(["max_price: (unset)", "prompt: (unset)", undefined, "Back"], ["0.4"]);
 	const result = await editRouting(ctx as any, "Routing", {}, false);
-	assert.deepEqual(result, {});
+	assert.deepEqual(result, { max_price: { prompt: 0.4 } });
 });
 
-test("editRouting returns undefined when the top-level list is cancelled", async () => {
-	const ctx = makeUiCtx(["max_price: (unset)", "prompt: (unset)", "Back"], ["0.4"]);
+test("editRouting saves staged edits when escape closes the routing list", async () => {
+	const ctx = makeUiCtx(["max_price: (unset)", "prompt: (unset)", "Back", undefined], ["0.4"]);
 	const result = await editRouting(ctx as any, "Routing", {}, false);
-	assert.equal(result, undefined);
+	assert.deepEqual(result, { max_price: { prompt: 0.4 } });
 });
 
 test("editRouting offers Removed (null) for max_price when allowNull is true", async () => {
@@ -371,7 +371,7 @@ test("editRoutingMap Add keeps the existing entry fields", async () => {
 	assert.deepEqual(result["openrouter/vendor/model"], { sort: "throughput", max_price: { prompt: 0.3 } });
 });
 
-test("editRoutingMap discards pending edits on escape", async () => {
+test("editRoutingMap saves pending edits on escape", async () => {
 	const selects = [
 		"openrouter/vendor/model",
 		"Edit",
@@ -385,10 +385,10 @@ test("editRoutingMap discards pending edits on escape", async () => {
 	const result = await editRoutingMap(ctx as any, "Per-model routing", {
 		"openrouter/vendor/model": { sort: "throughput" },
 	});
-	assert.deepEqual(result["openrouter/vendor/model"], { sort: "throughput" });
+	assert.deepEqual(result["openrouter/vendor/model"], { sort: "throughput", max_price: { prompt: 0.4 } });
 });
 
-test("editRoutingMap Add discards pending edits on escape", async () => {
+test("editRoutingMap Add saves pending edits on escape", async () => {
 	const selects = [
 		"Add…",
 		"vendor/model",
@@ -400,7 +400,7 @@ test("editRoutingMap Add discards pending edits on escape", async () => {
 	];
 	const ctx = makeUiCtx(selects, ["0.4"]);
 	const result = await editRoutingMap(ctx as any, "Per-model routing", {});
-	assert.deepEqual(result, {});
+	assert.deepEqual(result, { "openrouter/vendor/model": { max_price: { prompt: 0.4 } } });
 });
 
 test("editLocalPreset saves pending routing edits on escape", async () => {
@@ -436,7 +436,7 @@ test("editLocalPreset saves a max_price draft when escape closes the price menu"
 	assert.deepEqual(result, { model: "vendor/model", routing: { max_price: { prompt: 0.4, completion: 1.5 } } });
 });
 
-test("the global routing row discards pending edits on escape", async () => {
+test("the global routing row saves pending edits on escape", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-openrouter-ui-"));
 	const previous = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = dir;
@@ -471,9 +471,9 @@ test("the global routing row discards pending edits on escape", async () => {
 			on: () => {},
 		} as any);
 		await commands.openrouter.handler("", ctx);
-		assert.equal(refreshCalls, 0);
+		assert.equal(refreshCalls, 1);
 		const saved = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
-		assert.deepEqual(saved.openrouter.routing, { sort: "throughput" });
+		assert.deepEqual(saved.openrouter.routing, { sort: "throughput", max_price: { prompt: 0.4 } });
 	} finally {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
