@@ -80,6 +80,14 @@ test("editRouting sets an enum field from a select list", async () => {
 	assert.deepEqual(offered[1], ["allow", "deny", "Unset"]);
 });
 
+test("editRouting offers and sets metric_percentile", async () => {
+	const offered: string[][] = [];
+	const ctx = makeUiCtx(["metric_percentile: (unset)", "p90", "Back"], [], [], offered);
+	const result = await editRouting(ctx as any, "Routing", {}, false);
+	assert.deepEqual(result, { metric_percentile: "p90" });
+	assert.deepEqual(offered[1], ["p50", "p75", "p90", "p99", "Unset"]);
+});
+
 test("editRouting offers and sets the balanced sort", async () => {
 	const offered: string[][] = [];
 	const ctx = makeUiCtx(["sort: (unset)", "balanced", "Back"], [], [], offered);

@@ -51,7 +51,7 @@ const { StickyEntryType, readStickyState, routeSlugForPayload } = await import(
 );
 
 function endpoint(overrides: Record<string, unknown> = {}) {
-	return {
+	const result: Record<string, unknown> = {
 		provider_name: "Modal",
 		tag: "modal/fast",
 		service_tier: "priority",
@@ -66,6 +66,13 @@ function endpoint(overrides: Record<string, unknown> = {}) {
 		pricing: { prompt: "0.00000025", completion: "0.000001", input_cache_read: "0.000000005", request: "0" },
 		...overrides,
 	};
+	for (const key of ["latency_last_30m", "throughput_last_30m"]) {
+		const value = result[key];
+		if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+		const record = value as Record<string, unknown>;
+		if (record.p75 === undefined && record.p90 !== undefined) result[key] = { ...record, p75: record.p90 };
+	}
+	return result;
 }
 
 const PAYLOAD = {
@@ -176,8 +183,8 @@ test("parseEndpoints reads the text generation request count and workload metric
 					throughput_last_30m: null,
 					perf_last_30m_by_workload: {
 						text_generation: {
-							latency: { p50: 320, p90: 400 },
-							throughput: { p50: 210, p90: 260 },
+							latency: { p50: 320, p75: 360, p90: 400 },
+							throughput: { p50: 210, p75: 230, p90: 260 },
 							request_count: 12345,
 						},
 					},
@@ -189,8 +196,10 @@ test("parseEndpoints reads the text generation request count and workload metric
 	const stats = endpoints.find((item: any) => item.tag === "stats/request");
 	assert.equal(stats.requestCount, 12345);
 	assert.equal(stats.latencyP50, 320);
+	assert.equal(stats.latencyPercentiles.p75, 360);
 	assert.equal(stats.latencyP90, 400);
 	assert.equal(stats.throughputP50, 210);
+	assert.equal(stats.throughputPercentiles.p75, 230);
 	assert.equal(stats.throughputP90, 260);
 	const none = endpoints.find((item: any) => item.tag === "stats/none");
 	assert.equal(none.requestCount, null);
@@ -382,23 +391,28 @@ test("sortEndpoints efficiency ranks by speed per unit of balanced price", () =>
 	assert.equal(sortEndpoints(endpoints, "speed:700")[0].tag, "fast/expensive");
 });
 
-test("sortEndpoints metric sorts use P90 values instead of P50 values", () => {
-	const p50Fast = endpoint({
-		tag: "p50-fast",
-		latency_last_30m: { p50: 100, p90: 2000 },
-		throughput_last_30m: { p50: 1000, p90: 10 },
+test("sortEndpoints uses P75 by default and honors metric_percentile", () => {
+	const p75Fast = endpoint({
+		tag: "p75-fast",
+		latency_last_30m: { p50: 100, p75: 100, p90: 2000 },
+		throughput_last_30m: { p50: 1000, p75: 1000, p90: 10 },
 	});
 	const p90Fast = endpoint({
 		tag: "p90-fast",
-		latency_last_30m: { p50: 500, p90: 200 },
-		throughput_last_30m: { p50: 100, p90: 1000 },
+		latency_last_30m: { p50: 500, p75: 500, p90: 200 },
+		throughput_last_30m: { p50: 100, p75: 100, p90: 1000 },
 	});
-	const endpoints = parseEndpoints({ data: { endpoints: [p50Fast, p90Fast] } });
-	assert.equal(sortEndpoints(endpoints, "latency")[0].tag, "p90-fast");
-	assert.equal(sortEndpoints(endpoints, "throughput")[0].tag, "p90-fast");
-	assert.equal(sortEndpoints(endpoints, "speed:700")[0].tag, "p90-fast");
-	assert.equal(sortEndpoints(endpoints, "efficiency:700")[0].tag, "p90-fast");
-	assert.equal(sortEndpoints(endpoints, "balanced")[0].tag, "p90-fast");
+	const endpoints = parseEndpoints({ data: { endpoints: [p75Fast, p90Fast] } });
+	assert.equal(sortEndpoints(endpoints, "latency")[0].tag, "p75-fast");
+	assert.equal(sortEndpoints(endpoints, "throughput")[0].tag, "p75-fast");
+	assert.equal(sortEndpoints(endpoints, "speed:700")[0].tag, "p75-fast");
+	assert.equal(sortEndpoints(endpoints, "efficiency:700")[0].tag, "p75-fast");
+	assert.equal(sortEndpoints(endpoints, "balanced")[0].tag, "p75-fast");
+	assert.equal(sortEndpoints(endpoints, { sort: "latency", metric_percentile: "p90" })[0].tag, "p90-fast");
+	assert.equal(sortEndpoints(endpoints, { sort: "throughput", metric_percentile: "p90" })[0].tag, "p90-fast");
+	assert.equal(sortEndpoints(endpoints, { sort: "speed:700", metric_percentile: "p90" })[0].tag, "p90-fast");
+	assert.equal(sortEndpoints(endpoints, { sort: "efficiency:700", metric_percentile: "p90" })[0].tag, "p90-fast");
+	assert.equal(sortEndpoints(endpoints, { sort: "balanced", metric_percentile: "p90" })[0].tag, "p90-fast");
 });
 
 test("sortEndpoints speedy-efficiency blends speed and efficiency", () => {
@@ -575,6 +589,7 @@ test("rerouteOptions returns at most 10 rows with metrics in the detail", () => 
 	assert.match(options[0].detail, /in \$0\.25\/M · out \$1\/M · cache \$0\.005\/M · 1077ms · 313 t\/s · up 100%/);
 	assert.equal(formatPrice(0), "$0");
 	assert.match(describeEndpoint(parseEndpoints(PAYLOAD)[5]), /n\/a/);
+	assert.match(describeEndpoint(parseEndpoints(PAYLOAD)[0], "p50"), /433ms · 357 t\/s/);
 });
 
 async function loadExtension(branch: any[], settings?: unknown) {

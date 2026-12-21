@@ -21,6 +21,7 @@ import {
 	DEFAULT_SORT_TOKENS,
 	LOCAL_PRESET_PREFIX,
 	MAX_PRICE_KEYS,
+	METRIC_PERCENTILE_VALUES,
 	PERCENTILE_KEYS,
 	PROVIDER,
 	REQUEST_TIMEOUT_MS,
@@ -546,6 +547,7 @@ async function editRoutingField(
 ): Promise<FieldEditResult> {
 	if (BOOLEAN_FIELDS.has(field)) return editChoiceField(ctx, field, ["true", "false"], allowNull);
 	if (field === "data_collection") return editChoiceField(ctx, field, DATA_COLLECTION_VALUES, allowNull);
+	if (field === "metric_percentile") return editChoiceField(ctx, field, METRIC_PERCENTILE_VALUES, allowNull);
 	if (field === "sort") return editSortField(ctx, current, allowNull);
 	if (field === "max_price") {
 		return editNumberMapField(ctx, field, MAX_PRICE_KEYS, numberMap(current, MAX_PRICE_KEYS), allowNull, escapeSaves);

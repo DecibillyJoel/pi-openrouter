@@ -89,6 +89,7 @@ export const ROUTING_FIELDS = [
 	"max_price",
 	"preferred_min_throughput",
 	"preferred_max_latency",
+	"metric_percentile",
 ] as const;
 
 export type RoutingField = (typeof ROUTING_FIELDS)[number];
@@ -120,6 +121,9 @@ export function isLocalSort(value: string | undefined): boolean {
 
 export const MAX_PRICE_KEYS = ["prompt", "completion", "image", "audio", "request"] as const;
 export const PERCENTILE_KEYS = ["p50", "p75", "p90", "p99"] as const;
+export const METRIC_PERCENTILE_VALUES = PERCENTILE_KEYS;
+export type MetricPercentile = (typeof METRIC_PERCENTILE_VALUES)[number];
+export const DEFAULT_METRIC_PERCENTILE: MetricPercentile = "p75";
 
 export interface MaxPrice {
 	prompt?: number;
@@ -150,6 +154,7 @@ export interface RoutingConfig {
 	max_price?: MaxPrice;
 	preferred_min_throughput?: number | LatencyPercentiles;
 	preferred_max_latency?: number | LatencyPercentiles;
+	metric_percentile?: MetricPercentile;
 }
 
 export type ModelRoutingConfig = { [K in keyof RoutingConfig]?: RoutingConfig[K] | null };
@@ -201,6 +206,11 @@ export function normalizeRoutingValue(field: RoutingField, value: unknown): Rout
 			if (typeof value !== "string") return undefined;
 			const normalized = value.trim().toLowerCase();
 			return DATA_COLLECTION_VALUES.includes(normalized as (typeof DATA_COLLECTION_VALUES)[number]) ? normalized : undefined;
+		}
+		case "metric_percentile": {
+			if (typeof value !== "string") return undefined;
+			const normalized = value.trim().toLowerCase();
+			return METRIC_PERCENTILE_VALUES.includes(normalized as MetricPercentile) ? normalized : undefined;
 		}
 		case "sort": {
 			if (typeof value !== "string") return undefined;
@@ -349,6 +359,7 @@ export function parseRoutingFieldValue(field: RoutingField, text: string): Routi
 		}
 		case "data_collection":
 		case "sort":
+		case "metric_percentile":
 			return normalizeRoutingValue(field, trimmed.toLowerCase());
 		case "order":
 		case "only":
@@ -551,10 +562,11 @@ function openAiBaseUrl(baseUrl: string): string {
 	return trimmed.endsWith("/api") ? `${trimmed}/v1` : baseUrl;
 }
 
-/** Remove the extension-only sort values before sending routing to OpenRouter. */
+/** Remove extension-only routing values before sending routing to OpenRouter. */
 function wireRouting(routing: RoutingConfig): Record<string, unknown> {
 	const result: Record<string, unknown> = { ...routing };
 	if (typeof result.sort === "string" && isLocalSort(result.sort)) delete result.sort;
+	delete result.metric_percentile;
 	return result;
 }
 

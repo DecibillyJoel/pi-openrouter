@@ -99,6 +99,37 @@ test("token-based sorts store tokens in the sort value and stay off request rout
 	assert.equal(applied.compat?.openRouterRouting, undefined);
 });
 
+test("metric_percentile supports global, per-model, and per-preset values and stays off request routing", () => {
+	assert.deepEqual(normalizeRouting({ metric_percentile: "p90" }), { metric_percentile: "p90" });
+	assert.deepEqual(normalizeRouting({ metric_percentile: "p95" }), {});
+	assert.equal(parseRoutingFieldValue("metric_percentile", "P75"), "p75");
+	assert.equal(formatRoutingFieldValue("metric_percentile", "p75"), "p75");
+	const config = normalizeConfig({
+		routing: { zdr: true, metric_percentile: "p90" },
+		modelRouting: {
+			"vendor/model": { metric_percentile: "p50" },
+			"vendor/removed": { metric_percentile: null },
+		},
+		localPresets: {
+			fast: { model: "vendor/model", routing: { metric_percentile: "p99" } },
+			removed: { model: "vendor/removed", routing: { metric_percentile: null } },
+		},
+	});
+	assert.equal(routingFor(config, "vendor/third").metric_percentile, "p90");
+	assert.equal(routingFor(config, "vendor/model").metric_percentile, "p50");
+	assert.equal(routingFor(config, "vendor/removed").metric_percentile, undefined);
+	assert.equal(localPresetRouting(config, config.localPresets.fast).metric_percentile, "p99");
+	assert.equal(localPresetRouting(config, config.localPresets.removed).metric_percentile, undefined);
+	const source = {
+		id: "vendor/model",
+		name: "Model",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+	};
+	const applied = applyModelSettings(source as never, config, new Set(["vendor/model"])) as Record<string, any>;
+	assert.deepEqual(applied.compat?.openRouterRouting, { zdr: true });
+});
+
 test("normalizeSuffix adds one colon and rejects unknown values", () => {
 	assert.equal(normalizeSuffix("nitro"), ":nitro");
 	assert.equal(normalizeSuffix(" :floor "), ":floor");
