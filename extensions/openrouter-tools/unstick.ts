@@ -9,6 +9,8 @@ export interface StickyRoute {
 	slug: string;
 	model: string;
 	provider?: string;
+	preset?: string;
+	tier?: string;
 }
 
 export interface StickyState {
@@ -37,12 +39,16 @@ function readRoute(data: unknown): StickyRoute | undefined {
 	const slug = (raw as { slug?: unknown }).slug;
 	const model = (raw as { model?: unknown }).model;
 	const provider = (raw as { provider?: unknown }).provider;
+	const preset = (raw as { preset?: unknown }).preset;
+	const tier = (raw as { tier?: unknown }).tier;
 	if (typeof slug !== "string" || !slug.trim()) return undefined;
 	if (typeof model !== "string" || !model.trim()) return undefined;
 	return {
 		slug: slug.trim(),
 		model: model.trim(),
 		...(typeof provider === "string" && provider.trim() ? { provider: provider.trim() } : {}),
+		...(typeof preset === "string" && preset.trim() ? { preset: preset.trim() } : {}),
+		...(typeof tier === "string" && tier.trim() ? { tier: tier.trim() } : {}),
 	};
 }
 

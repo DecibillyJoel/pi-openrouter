@@ -553,25 +553,98 @@ test("sortEndpoints honors configured order, performance thresholds and slow end
 	assert.equal(noEndpointMeets.length, endpoints.length);
 });
 
-test("session model change clears a pin for another model and keeps a pin for the same model", async () => {
+test("session model change clears a pin for another model and keeps a pin for the same target", async () => {
 	stubFetch(PAYLOAD);
 	const branch = [
 		{
 			type: "custom",
 			customType: StickyEntryType,
-			data: { generation: 1, route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214" } },
+			data: {
+				generation: 1,
+				route: {
+					slug: "modal/fast",
+					model: "deepseek/deepseek-v4.1-flash-1214",
+					preset: "fast",
+					tier: "ultrafast",
+				},
+			},
 		},
 	];
 	const harness = await loadExtension(branch);
 	const hook = harness.handlers.get("model_select")?.[0];
 	assert.ok(hook);
 	await hook({ model: { provider: "openrouter", id: "vendor/other" } }, harness.ctx);
-	assert.deepEqual(harness.appended.at(-1), { customType: StickyEntryType, data: { generation: 1 } });
+	assert.deepEqual(harness.appended.at(-1), { customType: StickyEntryType, data: { generation: 2 } });
 	assert.equal(readStickyState(branch).route, undefined);
+	assert.ok(harness.notifications.some((entry) => /was cleared/.test(entry.text)));
+
+	const keepBranch = [
+		{
+			type: "custom",
+			customType: StickyEntryType,
+			data: {
+				generation: 1,
+				route: {
+					slug: "modal/fast",
+					model: "deepseek/deepseek-v4.1-flash-1214",
+					preset: "fast",
+					tier: "ultrafast",
+				},
+			},
+		},
+	];
+	const keepHarness = await loadExtension(keepBranch);
+	const keepHook = keepHarness.handlers.get("model_select")?.[0];
+	assert.ok(keepHook);
 	assert.equal(
-		(await hook({ model: { provider: "openrouter-presets", id: "@pi-preset/fast" } }, harness.ctx)) ?? undefined,
+		(await keepHook({ model: { provider: "openrouter-presets", id: "@pi-preset/fast" } }, keepHarness.ctx)) ?? undefined,
 		undefined,
 	);
+	assert.equal(keepHarness.appended.length, 0);
+});
+
+test("session model change reroutes a pin when the preset or effective tier changes", async () => {
+	stubFetch(PAYLOAD);
+	const branch = [
+		{
+			type: "custom",
+			customType: StickyEntryType,
+			data: {
+				generation: 1,
+				route: {
+					slug: "modal/fast",
+					model: "deepseek/deepseek-v4.1-flash-1214",
+					preset: "ultrafast",
+					tier: "ultrafast",
+				},
+			},
+		},
+	];
+	const harness = await loadExtension(branch, {
+		localPresets: {
+			ultrafast: { model: "deepseek/deepseek-v4.1-flash-1214", serviceTier: "ultrafast", routing: { sort: "throughput" } },
+			fast: { model: "deepseek/deepseek-v4.1-flash-1214", serviceTier: "auto", routing: { sort: "throughput" } },
+		},
+	});
+	const hook = harness.handlers.get("model_select")?.[0];
+	assert.ok(hook);
+	await hook({ model: { provider: "openrouter-presets", id: "@pi-preset/fast" } }, harness.ctx);
+	const sticky = harness.appended.filter((entry) => entry.customType === StickyEntryType);
+	assert.equal(sticky.length, 1);
+	assert.equal((sticky[0].data as any).route.preset, "fast");
+	assert.equal((sticky[0].data as any).route.tier, "auto");
+	assert.ok(harness.notifications.some((entry) => /preset changed/.test(entry.text)));
+	assert.ok(harness.notifications.some((entry) => /rerouted to/.test(entry.text)));
+	writeSettings({
+		localPresets: {
+			fast: {
+				model: "deepseek/deepseek-v4.1-flash-1214",
+				suffix: ":nitro",
+				serviceTier: "ultrafast",
+				routing: { allow_fallbacks: true, sort: "throughput", max_price: { prompt: 0.3, completion: 1.5 } },
+			},
+		},
+	});
 });
 
 test("rerouteOptions uses balanced only when the manual fallback is requested", () => {
@@ -677,7 +750,13 @@ test("/reroute lists eligible endpoints and pins the selection with a new key", 
 	assert.equal(entry.customType, StickyEntryType);
 	assert.deepEqual(entry.data, {
 		generation: 1,
-		route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214", provider: "Modal" },
+		route: {
+			slug: "modal/fast",
+			model: "deepseek/deepseek-v4.1-flash-1214",
+			provider: "Modal",
+			preset: "fast",
+			tier: "ultrafast",
+		},
 	});
 	assert.match(harness.notifications.at(-1)?.text ?? "", /Modal/);
 });
@@ -730,7 +809,13 @@ test("/unstick reroutes to the top option when autoReroute is true", async () =>
 		customType: StickyEntryType,
 		data: {
 			generation: 1,
-			route: { slug: "modal/fast", model: "deepseek/deepseek-v4.1-flash-1214", provider: "Modal" },
+			route: {
+				slug: "modal/fast",
+				model: "deepseek/deepseek-v4.1-flash-1214",
+				provider: "Modal",
+				preset: "fast",
+				tier: "ultrafast",
+			},
 		},
 	});
 	assert.match(harness.notifications.at(-1)?.text ?? "", /rerouted to Modal/);
@@ -824,7 +909,7 @@ test("/reroute falls back to balanced when no sort is configured or implied", as
 		customType: StickyEntryType,
 		data: {
 			generation: 1,
-			route: { slug: "modal/fast", model: MODEL, provider: "Modal" },
+			route: { slug: "modal/fast", model: MODEL, provider: "Modal", tier: "auto" },
 		},
 	});
 });
@@ -855,7 +940,7 @@ test("/unstick pins with an explicit balanced sort", async () => {
 		customType: StickyEntryType,
 		data: {
 			generation: 1,
-			route: { slug: "modal/fast", model: MODEL, provider: "Modal" },
+			route: { slug: "modal/fast", model: MODEL, provider: "Modal", preset: "fast", tier: "auto" },
 		},
 	});
 });
@@ -892,7 +977,7 @@ test("saving /openrouter settings reroutes an ineligible route pin", async () =>
 	assert.equal(sticky.length, 1);
 	assert.deepEqual(sticky[0].data, {
 		generation: 2,
-		route: { slug: "fireworks/flex", model: MODEL, provider: "Fireworks" },
+		route: { slug: "fireworks/flex", model: MODEL, provider: "Fireworks", tier: "flex" },
 	});
 	assert.ok(harness.notifications.some((entry) => /modal\/fast is not eligible/.test(entry.text)));
 });
@@ -941,7 +1026,7 @@ test("turn_end auto-unsticks on a no-allowed-providers error and before_settle c
 	assert.equal(sticky.length, 1);
 	assert.deepEqual(sticky[0].data, {
 		generation: 2,
-		route: { slug: "fireworks/flex", model: MODEL, provider: "Fireworks" },
+		route: { slug: "fireworks/flex", model: MODEL, provider: "Fireworks", tier: "flex" },
 	});
 	assert.ok(harness.notifications.some((entry) => /automatic \/unstick/.test(entry.text)));
 	const beforeSettle = harness.handlers.get("agent_before_settle")?.[0];

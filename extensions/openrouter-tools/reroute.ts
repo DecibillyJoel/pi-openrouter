@@ -61,6 +61,7 @@ export interface RouteTarget {
 	routing: RoutingConfig;
 	tier: ServiceTier;
 	reasoning: boolean;
+	preset?: string;
 }
 
 export interface RerouteOption {
@@ -211,6 +212,7 @@ export function resolveRouteTarget(
 			routing,
 			tier: localPresetTier(config as never, preset as never),
 			reasoning,
+			preset: id.slice(LOCAL_PRESET_PREFIX.length),
 		};
 	}
 	const canonical = stripRoutingSuffixes(id.replace(/^openrouter\//, ""));

@@ -44,6 +44,8 @@ import {
 	resolveRouteTarget,
 	slugMatches,
 	type EndpointInfo,
+	type RerouteOption,
+	type RouteTarget,
 } from "./reroute.js";
 import {
 	editLocalPresets,
@@ -62,6 +64,23 @@ const DESCRIPTION =
 	"For example: list the text models with path \"models\". Read the remaining credit with path \"credits\".";
 
 type RerouteContext = Pick<ExtensionContext, "model" | "modelRegistry" | "sessionManager" | "ui" | "getContextUsage">;
+type RouteModel = { provider?: string; id?: string; reasoning?: boolean } | undefined;
+
+function routeForTarget(target: RouteTarget, option: RerouteOption) {
+	return {
+		slug: option.value,
+		model: target.model,
+		provider: option.endpoint.providerName,
+		...(target.preset ? { preset: target.preset } : {}),
+		tier: target.tier,
+	};
+}
+
+function routeMatchesTarget(route: { model: string; preset?: string; tier?: string }, target: RouteTarget): boolean {
+	if (route.model !== target.model) return false;
+	if (route.preset !== target.preset) return false;
+	return route.tier === target.tier;
+}
 
 async function fetchModelEndpoints(ctx: RerouteContext, modelId: string): Promise<EndpointInfo[]> {
 	const key = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER);
@@ -80,8 +99,9 @@ async function rerouteAndAppend(
 	ctx: RerouteContext,
 	config: OpenRouterConfig,
 	generation: number,
+	model?: RouteModel,
 ): Promise<RerouteResult> {
-	const target = resolveRouteTarget(ctx.model, config);
+	const target = resolveRouteTarget(model ?? ctx.model, config);
 	if (!target) return "no-target";
 	if (!target.routing.sort) return "no-sort";
 	const endpoints = await fetchModelEndpoints(ctx, target.model);
@@ -92,7 +112,7 @@ async function rerouteAndAppend(
 	const option = options[0];
 	pi.appendEntry(StickyEntryType, {
 		generation,
-		route: { slug: option.value, model: target.model, provider: option.endpoint.providerName },
+		route: routeForTarget(target, option),
 	});
 	ctx.ui.notify(`OpenRouter rerouted to ${option.label} with sticky key -u${generation}.`, "info");
 	return "applied";
@@ -127,11 +147,16 @@ function nextStickyGeneration(ctx: RerouteContext): number {
 }
 
 /** Rotate the sticky key, and reroute automatically when autoReroute is enabled. */
-async function unstickSession(pi: ExtensionAPI, ctx: RerouteContext, config: OpenRouterConfig): Promise<void> {
+async function unstickSession(
+	pi: ExtensionAPI,
+	ctx: RerouteContext,
+	config: OpenRouterConfig,
+	model?: RouteModel,
+): Promise<void> {
 	const generation = nextStickyGeneration(ctx);
 	if (config.autoReroute) {
 		try {
-			const result = await rerouteAndAppend(pi, ctx, config, generation);
+			const result = await rerouteAndAppend(pi, ctx, config, generation, model);
 			if (result === "applied") return;
 			if (result === "no-eligible") {
 				ctx.ui.notify(
@@ -368,9 +393,19 @@ export default function (pi: ExtensionAPI) {
 			const state = readStickyState(ctx.sessionManager?.getBranch?.() ?? []);
 			if (!state.route) return;
 			const config = await loadConfig();
-			const next = resolveRouteTarget(event.model ?? ctx.model, config);
-			if (next?.model === state.route.model) return;
+			const model = event.model ?? ctx.model;
+			const next = resolveRouteTarget(model, config);
+			if (next && routeMatchesTarget(state.route, next)) return;
+			if (next) {
+				ctx.ui.notify(
+					`OpenRouter model or preset changed. The pin ${state.route.slug} was cleared.`,
+					"info",
+				);
+				await unstickSession(pi, ctx, config, model);
+				return;
+			}
 			pi.appendEntry(StickyEntryType, { generation: state.generation });
+			ctx.ui.notify(`OpenRouter model changed. The pin ${state.route.slug} was cleared.`, "info");
 		} catch {
 			// A missing model or config keeps the stored route pin.
 		}
@@ -428,7 +463,7 @@ export default function (pi: ExtensionAPI) {
 				const generation = readStickyState(ctx.sessionManager?.getBranch?.() ?? []).generation + 1;
 				pi.appendEntry(StickyEntryType, {
 					generation,
-					route: { slug: option.value, model: target.model, provider: option.endpoint.providerName },
+					route: routeForTarget(target, option),
 				});
 				ctx.ui.notify(
 					`OpenRouter pinned ${option.label} with sticky key -u${generation}. The pin stays until the next /reroute, /unstick, model change, or auto-reroute reload.`,
