@@ -27,6 +27,7 @@ after(() => {
 });
 
 import { clampOutputTokens, correctedOutputLimit } from "../extensions/openrouter-tools/request-params.ts";
+import { normalizeConfig, providerRequestModel } from "../extensions/openrouter-tools/config.ts";
 
 const staleLimits = { contextWindow: 1048576, maxTokens: 4096 };
 const freshLimits = { contextWindow: 1048576, maxTokens: 943718 };
@@ -66,6 +67,25 @@ test("correctedOutputLimit fits a fresh context window", () => {
 		key: "max_completion_tokens",
 		value: 14904,
 	});
+});
+
+test("providerRequestModel replaces a hidden local preset target id", () => {
+	const config = normalizeConfig({
+		localPresets: { fast: { model: "vendor/model", suffix: ":floor" } },
+	});
+	const target = { id: "@pi-preset/fast", provider: "openrouter", maxTokens: 4096 };
+	const resolved = providerRequestModel(target, config, new Set(["vendor/model"]));
+	assert.equal(resolved.id, "vendor/model:floor");
+	assert.equal(resolved.maxTokens, 4096);
+	assert.equal(target.id, "@pi-preset/fast");
+});
+
+test("providerRequestModel leaves other ids unchanged", () => {
+	const config = normalizeConfig({ defaultSuffix: ":nitro" });
+	const model = { id: "vendor/model", provider: "openrouter" };
+	assert.equal(providerRequestModel(model, config), model);
+	const unknown = { id: "@pi-preset/missing", provider: "openrouter" };
+	assert.equal(providerRequestModel(unknown, config), unknown);
 });
 
 type Handler = (event: unknown, ctx: unknown) => Promise<unknown> | unknown;

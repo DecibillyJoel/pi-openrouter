@@ -29,6 +29,8 @@ import {
 	fetchDecisionModels,
 	fetchImageModels,
 	localPresetTargets,
+	providerRequestModel,
+	stripRoutingSuffixes,
 	type PresetInfo,
 } from "./config.js";
 import { requestJson } from "./http.js";
@@ -212,6 +214,16 @@ export function createOpenRouterProvider(): Provider {
 		}
 	}
 
+	const requestModel = <T extends { id: string }>(model: T): T => {
+		if (typeof model.id !== "string" || !model.id.startsWith(LOCAL_PRESET_PREFIX)) return model;
+		const ids = new Set<string>();
+		for (const entry of currentChat) {
+			ids.add(entry.id);
+			ids.add(stripRoutingSuffixes(entry.id));
+		}
+		return providerRequestModel(model, loadConfigSync(), ids);
+	};
+
 	const provider: Provider = {
 		id: PROVIDER,
 		name: base.name,
@@ -237,10 +249,10 @@ export function createOpenRouterProvider(): Provider {
 			const visible = hideTargets(models as unknown as ProviderModelConfig[]);
 			return (base.filterAllModels ? base.filterAllModels!(visible as never, credential) : visible) as never;
 		},
-		stream: (model, context, options) => base.stream(model as never, context, options as never),
-		streamSimple: (model, context, options) => base.streamSimple(model as never, context, options),
+		stream: (model, context, options) => base.stream(requestModel(model) as never, context, options as never),
+		streamSimple: (model, context, options) => base.streamSimple(requestModel(model) as never, context, options),
 		fetchDeferred: base.fetchDeferred
-			? (model, handle, options) => base.fetchDeferred!(model as never, handle, options as never)
+			? (model, handle, options) => base.fetchDeferred!(requestModel(model) as never, handle, options as never)
 			: undefined,
 		cancelDeferred: base.cancelDeferred ? (model, handle, options) => base.cancelDeferred!(model as never, handle, options as never) : undefined,
 		generateImages: base.generateImages

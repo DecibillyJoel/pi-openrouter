@@ -574,6 +574,18 @@ export function requestModelId(modelId: string, config: OpenRouterConfig, catalo
 	return `${canonical}${resolveSuffix(config, canonical, catalogIds)}`;
 }
 
+/** Replace a hidden local preset target id with the wire model id. */
+export function providerRequestModel<T extends { id: string }>(
+	model: T,
+	config: OpenRouterConfig,
+	catalogIds?: ReadonlySet<string>,
+): T {
+	if (!model.id.startsWith(LOCAL_PRESET_PREFIX)) return model;
+	const next = requestModelId(model.id, config, catalogIds);
+	if (next === model.id) return model;
+	return { ...model, id: next };
+}
+
 function openAiBaseUrl(baseUrl: string): string {
 	const trimmed = baseUrl.replace(/\/+$/, "");
 	return trimmed.endsWith("/api") ? `${trimmed}/v1` : baseUrl;
