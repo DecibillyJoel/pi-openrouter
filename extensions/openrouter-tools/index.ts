@@ -29,6 +29,7 @@ import {
 } from "./config.js";
 import { requestJson } from "./http.js";
 import { bindVirtualPresets, syncVirtualPresets } from "./presets.js";
+import { correctedOutputLimit, type ModelTokenLimits } from "./request-params.js";
 import {
 	StickyEntryType,
 	applyStickyHeader,
@@ -65,6 +66,41 @@ const DESCRIPTION =
 
 type RerouteContext = Pick<ExtensionContext, "model" | "modelRegistry" | "sessionManager" | "ui" | "getContextUsage">;
 type RouteModel = { provider?: string; id?: string; reasoning?: boolean } | undefined;
+
+const MODEL_REQUEST_FIELDS = [
+	"contextWindow",
+	"maxTokens",
+	"api",
+	"baseUrl",
+	"reasoning",
+	"thinkingLevelMap",
+	"compat",
+	"samplingParams",
+	"samplingParamsByThinkingLevel",
+	"input",
+] as const;
+
+function requestFieldsChanged(current: unknown, fresh: unknown): boolean {
+	const currentModel = current as Record<string, unknown>;
+	const freshModel = fresh as Record<string, unknown>;
+	return MODEL_REQUEST_FIELDS.some(
+		(field) => JSON.stringify(currentModel[field]) !== JSON.stringify(freshModel[field]),
+	);
+}
+
+/** Replace a stale session model object with the refreshed registry model. */
+async function reconcileActiveModel(
+	pi: ExtensionAPI,
+	ctx: Pick<ExtensionContext, "model" | "modelRegistry">,
+): Promise<void> {
+	const current = ctx.model;
+	if (!current) return;
+	if (current.provider !== PROVIDER && current.provider !== LOCAL_PRESET_PROVIDER) return;
+	const fresh = ctx.modelRegistry?.find?.(current.provider, current.id);
+	if (!fresh || !requestFieldsChanged(current, fresh)) return;
+	if (typeof pi.setModel !== "function") return;
+	await pi.setModel(fresh);
+}
 
 function routeForTarget(target: RouteTarget, option: RerouteOption) {
 	return {
@@ -263,6 +299,20 @@ export default function (pi: ExtensionAPI) {
 			result.model = next;
 			changed = true;
 		}
+		if (ctx.model) {
+			const fresh = ctx.modelRegistry?.find?.(ctx.model.provider, ctx.model.id);
+			if (fresh) {
+				const corrected = correctedOutputLimit(
+					result,
+					ctx.model as unknown as ModelTokenLimits,
+					fresh as unknown as ModelTokenLimits,
+				);
+				if (corrected) {
+					result[corrected.key] = corrected.value;
+					changed = true;
+				}
+			}
+		}
 		const state = readStickyState(ctx.sessionManager?.getBranch?.() ?? []);
 		const slug = routeSlugForPayload(state.route, next);
 		if (slug) {
@@ -311,6 +361,11 @@ export default function (pi: ExtensionAPI) {
 			}
 		} catch {
 			// A missing registry or model keeps the stored session model.
+		}
+		try {
+			await reconcileActiveModel(pi, ctx);
+		} catch {
+			// A failed model update keeps the stored session model.
 		}
 		try {
 			const path = settingsPath();
@@ -537,7 +592,7 @@ function summaryText(config: OpenRouterConfig): string {
 	].join("\n");
 }
 
-async function refreshModels(ctx: ExtensionCommandContext): Promise<void> {
+async function refreshModels(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<void> {
 	const result = await ctx.modelRegistry.refresh({
 		providers: [PROVIDER],
 		allowNetwork: true,
@@ -547,6 +602,11 @@ async function refreshModels(ctx: ExtensionCommandContext): Promise<void> {
 		const first = [...result.errors.values()][0];
 		ctx.ui.notify(`OpenRouter refresh failed: ${first.message}`, "warning");
 		return;
+	}
+	try {
+		await reconcileActiveModel(pi, ctx);
+	} catch {
+		// A failed model update keeps the stored session model.
 	}
 	ctx.ui.notify("OpenRouter models refreshed.", "info");
 }
@@ -559,7 +619,7 @@ async function runOpenRouterCommand(pi: ExtensionAPI, ctx: ExtensionCommandConte
 	let config = await loadConfig();
 	const commit = async (): Promise<void> => {
 		await saveConfig(config);
-		await refreshModels(ctx);
+		await refreshModels(pi, ctx);
 		syncVirtualPresets(config, visibleChatModels());
 		await validateActiveRoute(pi, ctx, config);
 	};
@@ -585,7 +645,7 @@ async function runOpenRouterCommand(pi: ExtensionAPI, ctx: ExtensionCommandConte
 		const choice = await searchableList(ctx, "OpenRouter routing", rows);
 		if (choice === undefined || choice === "done") return;
 		if (choice === "refresh") {
-			await refreshModels(ctx);
+			await refreshModels(pi, ctx);
 			continue;
 		}
 		if (choice === "default-suffix") {
