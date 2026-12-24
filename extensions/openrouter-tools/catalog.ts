@@ -31,10 +31,12 @@ import {
 	localPresetTargets,
 	providerRequestModel,
 	stripRoutingSuffixes,
+	type OpenRouterConfig,
 	type PresetInfo,
 } from "./config.js";
 import { requestJson } from "./http.js";
 import { syncVirtualPresets } from "./presets.js";
+import { parseEndpoints } from "./reroute.js";
 
 let currentChat: ProviderModelConfig[] = [];
 let currentClassifiers: ProviderModelConfig[] = [];
@@ -113,6 +115,77 @@ function credentialKey(context: RefreshModelsContext): string | undefined {
 	if (!credential) return undefined;
 	if (credential.type === "oauth") return credential.access?.trim() || undefined;
 	return credential.key?.trim() || undefined;
+}
+
+function presetSourceModelIds(config: OpenRouterConfig): string[] {
+	const ids = new Set<string>();
+	for (const preset of Object.values(config.localPresets)) {
+		const id = stripRoutingSuffixes(preset.model);
+		if (!id || id.startsWith("@preset/") || id.startsWith(LOCAL_PRESET_PREFIX)) continue;
+		ids.add(id);
+	}
+	return [...ids];
+}
+
+async function fetchEndpointMaxTokens(
+	context: RefreshModelsContext,
+	modelId: string,
+): Promise<number | undefined> {
+	const key = credentialKey(context);
+	if (!key) return undefined;
+	const baseUrl = (context.baseUrl ?? BASE_URL).replace(/\/+$/, "");
+	try {
+		const payload = await requestJson<unknown>("GET", `/models/${modelId}/endpoints`, {
+			baseUrl,
+			timeoutMs: OPENROUTER_USER_MODELS_TIMEOUT_MS,
+			signal: context.signal,
+			key,
+		});
+		let max = 0;
+		for (const endpoint of parseEndpoints(payload)) {
+			if (endpoint.status < 0) continue;
+			const value = endpoint.maxCompletionTokens;
+			if (typeof value === "number" && value > max) max = value;
+		}
+		return max > 0 ? max : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function fetchConfiguredEndpointMaxTokens(
+	context: RefreshModelsContext,
+	config: OpenRouterConfig,
+): Promise<Map<string, number>> {
+	const ids = presetSourceModelIds(config);
+	const result = new Map<string, number>();
+	if (ids.length === 0) return result;
+	const values = await Promise.all(
+		ids.map(async (id) => [id, await fetchEndpointMaxTokens(context, id)] as const),
+	);
+	for (const [id, max] of values) {
+		if (max !== undefined) result.set(id, max);
+	}
+	return result;
+}
+
+function withEndpointMaxTokens(
+	models: readonly unknown[],
+	limits: ReadonlyMap<string, number>,
+): unknown[] {
+	if (limits.size === 0) return [...models];
+	return models.map((raw) => {
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+		const record = raw as Record<string, unknown>;
+		const id = typeof record.id === "string" ? record.id : "";
+		if (!id) return raw;
+		const limit = limits.get(id) ?? limits.get(stripRoutingSuffixes(id));
+		if (limit === undefined) return raw;
+		const current =
+			typeof record.maxTokens === "number" && Number.isFinite(record.maxTokens) ? record.maxTokens : 0;
+		if (limit <= current) return raw;
+		return { ...record, maxTokens: limit };
+	});
 }
 
 /** Fetch the account presets. The result is undefined when no key is present. */
@@ -272,8 +345,11 @@ export function createOpenRouterProvider(): Provider {
 			let nextPresets = lastPresets;
 
 			if (context.allowNetwork) {
-				const personalized = await personalizeOpenRouterCatalog(base.getModels(), context);
-				const catalog = personalized.models as unknown as ProviderModelConfig[];
+				const [endpointLimits, personalized] = await Promise.all([
+					fetchConfiguredEndpointMaxTokens(context, config),
+					personalizeOpenRouterCatalog(base.getModels(), context),
+				]);
+				const catalog = withEndpointMaxTokens(personalized.models, endpointLimits) as unknown as ProviderModelConfig[];
 				const decisionModels = await fetchDecisionModels(context);
 				if (decisionModels.length > 0) nextClassifiers = decisionModels;
 				const liveImages = await fetchImageModels(context);
